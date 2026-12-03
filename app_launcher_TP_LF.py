@@ -56,6 +56,7 @@ from tp.ui_utility import * # noqa
 from streamlit.errors import StreamlitAPIException
 
 # Shared Total Protein helpers used by both TMT and LFQ launchers.
+import figure_style
 from tp.tp_common_utility import *
 # limma core (validated against R limma) and the test names shared by all apps.
 from ge.diff_results_utility import (
@@ -1241,45 +1242,9 @@ def _figure_to_bytes_tp_lf(fig, fmt: str, dpi: int = 300) -> bytes:
     return buf.getvalue()
 
 
-def _p_to_star_label(pval: float) -> str:
-    """Convert p/q-value to star label."""
-    try:
-        pval = float(pval)
-    except Exception:
-        return "ns"
-
-    if not np.isfinite(pval):
-        return "ns"
-    if pval <= 0.001:
-        return "***"
-    if pval <= 0.01:
-        return "**"
-    if pval <= 0.05:
-        return "*"
-    return "ns"
-
-
-def _add_manual_sig_bar(ax, x1: int, x2: int, y: float, h: float, label: str):
-    """Add a manual significance bracket and label."""
-    ax.plot(
-        [x1, x1, x2, x2],
-        [y, y + h, y + h, y],
-        lw=1.1,
-        color="black",
-        clip_on=False,
-    )
-
-    ax.text(
-        (x1 + x2) / 2,
-        y + h,
-        label,
-        ha="center",
-        va="bottom",
-        fontsize=10,
-        fontweight="bold",
-        color="black",
-        clip_on=False,
-    )
+# The star helper and bracket drawer that used to live here are now
+# figure_style.stars_for and figure_style.annotate_pair_significance, taken
+# from the glyco app, which goes to four stars rather than three.
 
 
 def create_protein_profile_figure_tp_lf(
@@ -1293,239 +1258,69 @@ def create_protein_profile_figure_tp_lf(
     palette: dict = None,
     annotate_stats: bool = True,
     sig_metric: Optional[str] = None,
+    show_significance_legend: bool = True,
 ):
-    """Create one protein profile box/strip plot for a selected protein."""
-    gene_rows = res.loc[res[gene_col_name] == gene_name, "RowID"].dropna().tolist()
+    """
+    One protein's box plot, drawn by the shared glyco-style panel code.
 
-    if not gene_rows:
-        return None
-
-    valid_rows = [r for r in gene_rows if r in expr.index]
-
-    if not valid_rows:
-        return None
-
-    plot_data = expr.loc[valid_rows].copy()
-    plot_data = plot_data.reset_index().melt(
-        id_vars="RowID",
-        var_name="Sample",
-        value_name="Abundance"
-    )
-
-    mapping_dict = {}
-
-    for grp_label, grp_cols in zip(group_labels, group_samples):
-        for c in grp_cols:
-            mapping_dict[pretty_labels.get(c, c)] = grp_label
-
-    plot_data["Group"] = plot_data["Sample"].map(mapping_dict)
-    plot_data = plot_data.dropna(subset=["Group"])
-
-    if plot_data.empty:
-        return None
-
-    # Drawn as a share of the highest sample in this panel, so the scale reads
-    # the same way as the glycopeptide box plots: the top point is 100% and the
-    # axis starts at zero. Falls back to the raw values if there is nothing
-    # positive to scale against.
-    relative = to_relative_abundance(plot_data["Abundance"], is_log2=tp_values_are_log2())
-    use_relative = relative is not None
-    if use_relative:
-        plot_data["Abundance"] = relative.to_numpy()
-
-    fig, ax = plt.subplots(figsize=(5.2, 4.8))
-    ax.grid(False)
-
-    unique_groups = [g for g in group_labels if g in plot_data["Group"].values]
-
-    fallback_palette = dict(
-        zip(
-            unique_groups,
-            sns.color_palette("Set2", len(unique_groups)).as_hex()
-        )
-    )
-
-    palette = palette or fallback_palette
-
-    sns.boxplot(
-        data=plot_data,
-        x="Group",
-        y="Abundance",
+    This used to be a second copy of the TMT app's drawing code and the two had
+    drifted: this one carried 9 point tick labels, a 13 point title and a 7
+    point footer, against the glyco app's 12, 12 and 12. The copy is gone, so
+    there is nothing left to drift.
+    """
+    return create_protein_profile_figure_common(
+        res=res,
+        expr=expr,
+        gene_col_name=gene_col_name,
+        gene_name=gene_name,
+        group_labels=group_labels,
+        group_samples=group_samples,
+        pretty_labels=pretty_labels,
         palette=palette,
-        ax=ax,
-        width=0.5,
-        fliersize=0,
-        order=unique_groups,
+        annotate_stats=annotate_stats,
+        sig_metric=sig_metric,
+        show_significance_legend=show_significance_legend,
     )
 
-    sns.stripplot(
-        data=plot_data,
-        x="Group",
-        y="Abundance",
-        color="black",
-        dodge=False,
-        size=4,
-        alpha=0.5,
-        ax=ax,
-        jitter=0.08,
-        order=unique_groups,
+
+def build_protein_profile_pages_tp_lf(
+    res: pd.DataFrame,
+    expr: pd.DataFrame,
+    gene_col_name: str,
+    gene_names: list,
+    group_labels: list,
+    group_samples: list,
+    pretty_labels: dict,
+    palette: dict = None,
+    sig_metric: Optional[str] = None,
+):
+    """The top proteins as pages of box plots, five to a row and ten to a page."""
+    return build_protein_profile_pages(
+        res=res,
+        expr=expr,
+        gene_col_name=gene_col_name,
+        gene_names=gene_names,
+        group_labels=group_labels,
+        group_samples=group_samples,
+        pretty_labels=pretty_labels,
+        palette=palette,
+        sig_metric=sig_metric,
     )
-
-    # Manual star annotation using existing differential result.
-    # This avoids missing/clipped statannotations in top-protein grids.
-    if annotate_stats and len(unique_groups) >= 2:
-        try:
-            metric_for_star = sig_metric
-
-            if metric_for_star is None:
-                if "q-value" in res.columns:
-                    metric_for_star = "q-value"
-                elif "p-value" in res.columns:
-                    metric_for_star = "p-value"
-
-            if metric_for_star and metric_for_star in res.columns:
-                gene_metric_val = (
-                    res.loc[res[gene_col_name].astype(str) == str(gene_name), metric_for_star]
-                    .apply(pd.to_numeric, errors="coerce")
-                    .min()
-                )
-
-                star_label = _p_to_star_label(gene_metric_val)
-
-                # For 2 groups, draw bracket between group 1 and group 2.
-                # For 3+ groups, draw bracket from first to last group.
-                x1 = 0
-                x2 = len(unique_groups) - 1
-
-                if use_relative:
-                    # The axis is fixed at 0-120, so the bar goes in the space
-                    # kept above the data rather than stretching the axis, which
-                    # would move 100% away from the top of the data.
-                    _add_manual_sig_bar(ax=ax, x1=x1, x2=x2, y=106.0, h=4.0, label=star_label)
-                else:
-                    ymin, ymax = ax.get_ylim()
-                    y_range = ymax - ymin if ymax > ymin else 1.0
-                    _add_manual_sig_bar(
-                        ax=ax, x1=x1, x2=x2,
-                        y=ymax + 0.08 * y_range, h=0.04 * y_range,
-                        label=star_label,
-                    )
-                    ax.set_ylim(ymin, ymax + 0.25 * y_range)
-
-        except Exception as e:
-            st.warning(f"Could not add significance stars for {gene_name}: {e}")
-
-    ax.set_title(
-        f"{gene_name}",
-        pad=14,
-        fontweight="bold",
-        fontsize=13
-    )
-
-    if use_relative:
-        style_relative_abundance_axis(ax)
-    else:
-        ax.set_ylabel(
-            "Normalized Abundance",
-            fontweight="bold",
-            fontsize=11
-        )
-
-    ax.set_xlabel("")
-
-    ax.set_xticklabels(
-        unique_groups,
-        fontsize=9,
-        fontweight="bold",
-        rotation=35,
-        ha="right"
-    )
-
-    for spine in ["top", "right"]:
-        ax.spines[spine].set_visible(False)
-
-    ax.spines["left"].set_visible(True)
-    ax.spines["bottom"].set_linewidth(1.0)
-    ax.tick_params(axis="both", labelsize=9)
-
-    if len(unique_groups) >= 2:
-        fig.subplots_adjust(bottom=0.26, top=0.82)
-        legend_text = "Significance: ns p/q > 0.05, * ≤ 0.05, ** ≤ 0.01, *** ≤ 0.001"
-        fig.text(
-            0.5,
-            0.02,
-            legend_text,
-            ha="center",
-            va="bottom",
-            fontsize=7,
-            fontweight="bold",
-            color="black"
-        )
-    else:
-        fig.tight_layout()
-
-    return fig
 
 
 def build_profile_pdf_bytes_tp_lf(
     figures: list,
-    gene_names: list,
+    gene_names: list = None,
     n_cols: int = 5,
     n_rows: int = 2,
 ) -> bytes:
-    """Build the LFQ protein-profile PDF entirely in memory."""
-    from matplotlib.backends.backend_pdf import PdfPages
-    from PIL import Image
-    from io import BytesIO
+    """
+    The protein profile pages as a PDF.
 
-    valid_items = [
-        (fig, gene)
-        for fig, gene in zip(figures, gene_names)
-        if fig is not None
-    ]
-    if not valid_items:
-        raise ValueError("No protein profile figures were available for PDF export.")
-
-    pdf_buffer = BytesIO()
-    plots_per_page = max(1, int(n_cols) * int(n_rows))
-
-    with PdfPages(pdf_buffer) as pdf:
-        for page_start in range(0, len(valid_items), plots_per_page):
-            page_items = valid_items[page_start:page_start + plots_per_page]
-
-            page_fig, axes = plt.subplots(
-                n_rows,
-                n_cols,
-                figsize=(n_cols * 4.4, n_rows * 4.2),
-            )
-            axes = np.array(axes).reshape(-1)
-
-            for ax in axes:
-                ax.axis("off")
-
-            for ax, (gene_fig, _gene_name) in zip(axes, page_items):
-                gene_fig.canvas.draw()
-
-                image_buffer = BytesIO()
-                gene_fig.savefig(
-                    image_buffer,
-                    format="png",
-                    dpi=260,
-                    bbox_inches="tight",
-                    pad_inches=0.25,
-                )
-                image_buffer.seek(0)
-
-                with Image.open(image_buffer) as img:
-                    ax.imshow(img.copy())
-                ax.axis("off")
-
-            page_fig.tight_layout(pad=0.4)
-            pdf.savefig(page_fig, bbox_inches="tight")
-            plt.close(page_fig)
-
-    pdf_buffer.seek(0)
-    return pdf_buffer.getvalue()
+    figures are the finished pages, so the download is the same drawing as the
+    screen rather than a second one built at a different panel size.
+    """
+    return build_profile_pdf_from_pages([f for f in figures if f is not None])
 
 
 def save_profile_pdf_to_downloads_tp_lf(
@@ -1545,70 +1340,10 @@ def save_profile_pdf_to_downloads_tp_lf(
     return _save_bytes_to_downloads(pdf_bytes, filename)
 
 
-def create_profile_grid_figure_tp_lf(
-    figures: list,
-    gene_names: list,
-    n_cols: int = 4,
-    panel_width: float = 4.2,
-    panel_height: float = 3.8,
-    dpi: int = 220,
-):
-    """
-    Combine individual protein profile figures into one matplotlib grid figure.
-
-    This is for on-screen display so Streamlit zoom opens the whole grid,
-    not one individual protein at a time.
-    """
-    from PIL import Image
-    from io import BytesIO
-    import math
-
-    valid_items = [
-        (fig, gene)
-        for fig, gene in zip(figures, gene_names)
-        if fig is not None
-    ]
-
-    if not valid_items:
-        return None
-
-    n_items = len(valid_items)
-    n_cols = max(1, int(n_cols))
-    n_rows = math.ceil(n_items / n_cols)
-
-    grid_fig, axes = plt.subplots(
-        n_rows,
-        n_cols,
-        figsize=(n_cols * panel_width, n_rows * panel_height)
-    )
-
-    axes = np.array(axes).reshape(-1)
-
-    for ax in axes:
-        ax.axis("off")
-
-    for ax, (gene_fig, gene_name) in zip(axes, valid_items):
-        # Make sure manual stars/brackets are rendered before converting to image.
-        gene_fig.canvas.draw()
-
-        buf = BytesIO()
-        gene_fig.savefig(
-            buf,
-            format="png",
-            dpi=dpi,
-            bbox_inches="tight",
-            pad_inches=0.20
-        )
-        buf.seek(0)
-
-        img = Image.open(buf)
-        ax.imshow(img)
-        ax.axis("off")
-
-        # Do not add another title here; each individual plot already has one.
-
-    grid_fig.tight_layout(pad=0.25)
-    return grid_fig
+# create_profile_grid_figure_tp_lf is gone. It pasted PNGs of each protein into
+# a second figure, which rescaled every label, so the text size depended on how
+# many proteins were asked for. build_protein_profile_pages_tp_lf draws real
+# axes instead, the way the glyco box plot grid does.
 
 
 def create_total_protein_waterfall_plot_tp_lf(
@@ -2095,6 +1830,7 @@ def create_static_volcano_plot_tp_lf(
     top_n_annot: int = 0,
     control_label: str = "Control",
     test_label: str = "Test",
+    top_mode: str = "up-down",
 ):
     return create_static_volcano_plot_common(
         res=res,
@@ -2103,6 +1839,7 @@ def create_static_volcano_plot_tp_lf(
         alpha_thr=alpha_thr,
         fc_thresh=fc_thresh,
         top_n_annot=top_n_annot,
+        top_mode=top_mode,
         control_label=control_label,
         test_label=test_label,
         show_fc_lines=False,
@@ -2143,6 +1880,7 @@ def create_static_ma_plot_tp_lf(
     top_n_annot: int = 0,
     control_label: str = "Control",
     test_label: str = "Test",
+    top_mode: str = "up-down",
 ):
     return create_static_ma_plot_common(
         res=res,
@@ -2152,6 +1890,7 @@ def create_static_ma_plot_tp_lf(
         fc_thresh=fc_thresh,
         mean_cols=mean_cols,
         top_n_annot=top_n_annot,
+        top_mode=top_mode,
         control_label=control_label,
         test_label=test_label,
         show_title=False,
@@ -3300,13 +3039,17 @@ def main():
                     )
 
             elif qc_mode == "Density":
-                fig, ax = plt.subplots(figsize=(7, 5))
-                for sample in qc_target.columns:
+                # Canvas, line weight, palette and axis titles as the glyco
+                # density plot has them.
+                fig, ax = plt.subplots(figsize=figure_style.DENSITY_FIGSIZE)
+                density_samples = list(qc_target.columns)
+                density_colors = sns.color_palette("husl", n_colors=max(1, len(density_samples)))
+                for colour, sample in zip(density_colors, density_samples):
                     vals = qc_target[sample].replace([np.inf, -np.inf], np.nan).dropna()
                     if len(vals) >= 2:
-                        sns.kdeplot(vals, ax=ax, label=sample, lw=1.5, alpha=0.6)
-                ax.set_title(f"Sample LFQ Density — {qc_source_name}")
-                ax.legend(bbox_to_anchor=(1.05, 1), loc="upper left", fontsize=8)
+                        sns.kdeplot(vals, ax=ax, label=sample, lw=2.0, alpha=0.7, color=colour)
+                figure_style.finalize_density(
+                    fig, ax, f"Log2 Abundance Density per Sample \u2014 {qc_source_name}")
                 show_figure(fig)
                 ss["report_density_proc_fig"] = fig
                 add_plot_download_buttons(fig, "density_plot")
@@ -3335,18 +3078,23 @@ def main():
                     }
                     group_palette = ss.get("qc_hm_palette", fallback_colors)
                     col_colors = pd.Series(z.columns).map(sample_to_group).map(group_palette).values
+                    # Canvas and tree styling as the glyco QC heatmap has them.
                     fig = sns.clustermap(
-                        z, cmap="vlag", col_colors=col_colors, figsize=(10, 10),
-                        xticklabels=True, yticklabels=True, tree_kws=dict(linewidths=0.5),
+                        z, cmap="vlag", col_colors=col_colors,
+                        figsize=(figure_style.QC_CLUSTERMAP_WIDTH, 10),
+                        xticklabels=True, yticklabels=True,
+                        tree_kws=figure_style.CLUSTERMAP_TREE_KWS,
                     )
-                    plt.setp(fig.ax_heatmap.get_yticklabels(), rotation=0, fontsize=8)
-                    plt.setp(fig.ax_heatmap.get_xticklabels(), rotation=45, horizontalalignment="right")
                     handles = [
                         mpatches.Patch(color=group_palette[g], label=g)
                         for g in unique_groups if g in group_palette
                     ]
-                    fig.ax_col_dendrogram.legend(
-                        handles=handles, title="Group", loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=True
+                    figure_style.finalize_qc_clustermap(
+                        fig,
+                        cbar_label="Z-score",
+                        legend_handles=handles,
+                        xlabel="Samples",
+                        ylabel="",
                     )
                     show_figure(fig.fig)
                     ss["report_qc_heatmap_fig"] = fig.fig
@@ -3378,10 +3126,36 @@ def main():
                     st.warning("Not enough data to build dendrogram.")
                 else:
                     Z = linkage(X.to_numpy(), method="ward")
-                    fig, ax = plt.subplots(figsize=(8, 4))
-                    dendrogram(Z, labels=X.index.tolist(), ax=ax)
-                    ax.set_title(qc_source_name)
-                    plt.xticks(rotation=45, ha="right")
+                    # Width grows with the sample count and the leaf labels
+                    # shrink, as in the glyco dendrogram.
+                    dendro_labels = [str(s) for s in X.index.tolist()]
+                    fig, ax = plt.subplots(
+                        figsize=figure_style.dendrogram_figsize(len(dendro_labels)))
+                    dendrogram(
+                        Z,
+                        labels=dendro_labels,
+                        ax=ax,
+                        leaf_rotation=figure_style.DENDROGRAM_LEAF_ROTATION,
+                        leaf_font_size=figure_style.dendrogram_leaf_fontsize(len(dendro_labels)),
+                        color_threshold=None,
+                        above_threshold_color=figure_style.DENDROGRAM_ABOVE_THRESHOLD_COLOR,
+                    )
+                    dendro_group_of = {}
+                    for grp_label, grp_cols in zip(ss.get("global_group_labels", []),
+                                                   ss.get("global_group_samples", [])):
+                        for c in grp_cols:
+                            dendro_group_of[pretty_labels.get(c, c)] = grp_label
+                    dendro_palette = figure_style.group_colors(
+                        [g for g in ss.get("global_group_labels", []) if g],
+                        figure_style.BOXPLOT_GROUP_COLORS)
+                    leaf_colors = {
+                        name: dendro_palette.get(dendro_group_of.get(name), "#333333")
+                        for name in dendro_labels
+                    }
+                    figure_style.finalize_dendrogram(
+                        ax, distance_label="Distance (ward)", xlabel="Samples",
+                        leaf_colors=leaf_colors)
+                    fig.tight_layout()
                     show_figure(fig)
                     ss["report_dendrogram_fig"] = fig
                     add_plot_download_buttons(fig, "dendrogram")
@@ -3737,6 +3511,18 @@ def main():
                                     key="volcano_top_n_annot_ui",
                                     help="Annotations are applied to the static Matplotlib volcano plot and exported PNG/SVG/PDF."
                                 )
+                                # Same control, wording and default as the glyco
+                                # app's volcano. "up-down" splits the budget
+                                # between the two directions, so a comparison
+                                # where one direction dominates still labels
+                                # something on the other.
+                                ss["volcano_top_mode"] = st.radio(
+                                    "Highlight Top Hits:",
+                                    options=figure_style.TOP_HIT_MODES,
+                                    index=3,
+                                    key="volcano_topmode_ui",
+                                    horizontal=True,
+                                )
                             else:
                                 # No protein passes both thresholds, so there is nothing
                                 # to annotate and the slider would have an empty range.
@@ -3793,6 +3579,15 @@ def main():
                             ss["ma_alpha_thr"] = st.slider(f"{ss['ma_sig_col']} cutoff", 0.0001, 0.2, 0.05, format="%.4f", key="ma_alpha_thr_ui")
                             ss["ma_fc_thresh"] = st.slider("|log2FC| threshold", 0.0, 4.0, 1.0, key="ma_fc_thresh_ui")
                             ss["ma_top_n"] = st.slider("Number of top proteins to annotate in static plot", 0, 50, 10, key="ma_top_n_ui")
+                            # Same control, wording and default as the volcano's,
+                            # which takes them from the glyco app.
+                            ss["ma_top_mode"] = st.radio(
+                                "Highlight Top Hits:",
+                                options=figure_style.TOP_HIT_MODES,
+                                index=3,
+                                key="ma_topmode_ui",
+                                horizontal=True,
+                            )
 
                         elif ss.get("show_heatmap", False):
                             st.markdown("**Heatmap Options**")
@@ -3808,12 +3603,20 @@ def main():
                             ss["hm_norm"] = st.radio("Normalize data", ["Z-score", "Raw Abundance"], horizontal=True)
                             ss["hm_cluster"] = st.selectbox("Clustering", ["Hierarchical", "K-Means", "None"])
 
-                            st.markdown("**Group Colors**")
+                            # Heading and pickers as the glyco heatmap has them:
+                            # plain heading, the group's own name on the picker,
+                            # and the pickers side by side rather than stacked.
+                            st.markdown("Customize Group Colors")
                             active_groups = [g for g in ss.get("global_group_labels", []) if g]
-                            default_colors = sns.color_palette("Set2", n_colors=max(1, len(active_groups))).as_hex()
+                            default_colors = [
+                                figure_style.HEATMAP_GROUP_COLORS[i % len(figure_style.HEATMAP_GROUP_COLORS)]
+                                for i in range(max(1, len(active_groups)))
+                            ]
                             diff_hm_palette = {}
+                            hm_color_cols = st.columns(max(1, len(active_groups)))
                             for idx, grp in enumerate(active_groups):
-                                diff_hm_palette[grp] = st.color_picker(f"Color for {grp}", default_colors[idx], key=f"diff_hm_color_{grp}")
+                                with hm_color_cols[idx]:
+                                    diff_hm_palette[grp] = st.color_picker(grp, default_colors[idx], key=f"diff_hm_color_{grp}")
                             ss["diff_hm_palette"] = diff_hm_palette
 
                         elif ss.get("show_profile", False):
@@ -3826,13 +3629,20 @@ def main():
                             else:
                                 ss["prof_fc_thresh"] = 0.0
 
-                            st.markdown("**Group Colors**")
+                            # Heading and picker wording as the glyco box plot
+                            # has them, pickers side by side.
+                            st.markdown("**Customize Group Colors**")
                             active_groups_prof = [g for g in ss.get("global_group_labels", []) if g]
-                            default_colors_prof = sns.color_palette("Set2", n_colors=max(1, len(active_groups_prof))).as_hex()
+                            default_colors_prof = [
+                                figure_style.BOXPLOT_GROUP_COLORS[i % len(figure_style.BOXPLOT_GROUP_COLORS)]
+                                for i in range(max(1, len(active_groups_prof)))
+                            ]
 
                             prof_palette = {}
+                            prof_color_cols = st.columns(max(1, len(active_groups_prof)))
                             for idx, grp in enumerate(active_groups_prof):
-                                prof_palette[grp] = st.color_picker(f"{grp} Color", default_colors_prof[idx], key=f"prof_color_{grp}")
+                                with prof_color_cols[idx]:
+                                    prof_palette[grp] = st.color_picker(f"Color for {grp}", default_colors_prof[idx], key=f"prof_color_{grp}")
                             ss["prof_palette"] = prof_palette
                             st.markdown("<br>", unsafe_allow_html=True)
 
@@ -3861,14 +3671,28 @@ def main():
                                 else:
                                     max_prof_genes = min(len(sig_gene_opts), 50)
                                     if max_prof_genes > 1:
+                                        # Same wording, range and default as the
+                                        # glyco app's box plot slider.
                                         ss["prof_top_n_genes"] = st.slider(
-                                            "Number of significant proteins to plot",
+                                            "Top N markers to display",
                                             min_value=1,
                                             max_value=max_prof_genes,
-                                            value=min(6, max_prof_genes),
+                                            value=min(10, max_prof_genes),
                                             step=1,
                                             key="prof_top_n_genes_ui"
                                         )
+                                        if not is_anova:
+                                            ss["prof_top_mode"] = st.radio(
+                                                "Top Hits Direction:",
+                                                options=figure_style.TOP_HIT_MODES,
+                                                index=3,
+                                                key="prof_topmode_ui",
+                                                horizontal=True,
+                                            )
+                                        else:
+                                            # An ANOVA result has no fold change,
+                                            # so there is no up or down to split.
+                                            ss["prof_top_mode"] = "all"
                                     else:
                                         # One protein or none leaves the slider nothing to
                                         # choose between, and its range would be empty.
@@ -3979,6 +3803,7 @@ def main():
                                     alpha_thr=alpha_thr,
                                     fc_thresh=fc_thresh,
                                     top_n_annot=top_n_annot,
+                                    top_mode=ss.get("volcano_top_mode", "up-down"),
                                     control_label=control_label,
                                     test_label=test_label,
                                 )
@@ -4120,6 +3945,7 @@ def main():
                                         fc_thresh=fc_thresh,
                                         mean_cols=mean_cols,
                                         top_n_annot=top_n_ma_annot,
+                                        top_mode=ss.get("ma_top_mode", "up-down"),
                                         control_label=control_label,
                                         test_label=test_label,
                                     )
@@ -4162,7 +3988,10 @@ def main():
                             sample_groups = pd.Series(df_data.columns).map(mapping_dict)
                             unique_groups = [g for g in ss["global_group_labels"] if g in sample_groups.values]
 
-                            fallback_colors = {g: c for g, c in zip(unique_groups, sns.color_palette("Set2", len(unique_groups)).as_hex())}
+                            # The glyco heatmap's own pair, so an unconfigured
+                            # proteome heatmap comes up the same colours.
+                            fallback_colors = figure_style.group_colors(
+                                unique_groups, figure_style.HEATMAP_GROUP_COLORS)
                             group_palette = ss.get("diff_hm_palette", fallback_colors)
                             col_colors = sample_groups.map(group_palette).values
 
@@ -4179,30 +4008,42 @@ def main():
                             n_rows = df_data.shape[0]
                             fig_height = max(10, n_rows * 0.4)
 
+                            # Same canvas, dendrogram proportions and tree styling
+                            # as the glyco heatmap.
                             fig = sns.clustermap(
-                                df_data, figsize=(10, fig_height),
+                                df_data,
+                                figsize=(figure_style.CLUSTERMAP_WIDTH, fig_height),
                                 cmap="vlag" if normalize_heatmap == "Z-score" else "YlGnBu",
                                 center=0 if normalize_heatmap == "Z-score" else None,
-                                col_cluster=col_cluster, row_cluster=row_cluster,
-                                col_colors=col_colors, yticklabels=True,
-                                dendrogram_ratio=(0.15, 0.05) if row_cluster else 0.15,
-                                colors_ratio=(0.02, 0.02)
+                                col_cluster=col_cluster,
+                                row_cluster=row_cluster,
+                                col_colors=col_colors,
+                                yticklabels=True,
+                                dendrogram_ratio=figure_style.CLUSTERMAP_DENDROGRAM_RATIO,
+                                colors_ratio=figure_style.CLUSTERMAP_COLORS_RATIO,
+                                tree_kws=figure_style.CLUSTERMAP_TREE_KWS,
                             )
 
                             if gene_col_name:
                                 rowid_to_gene = res.set_index("RowID")[gene_col_name].to_dict()
-                                new_labels = [str(rowid_to_gene.get(t.get_text(), t.get_text())) for t in fig.ax_heatmap.get_yticklabels()]
-                                fig.ax_heatmap.set_yticklabels(new_labels, fontsize=10, fontweight='bold', rotation=0)
-                            else:
-                                plt.setp(fig.ax_heatmap.get_yticklabels(), rotation=0, fontsize=10, fontweight='bold')
+                                fig.ax_heatmap.set_yticklabels([
+                                    str(rowid_to_gene.get(t.get_text(), t.get_text()))
+                                    for t in fig.ax_heatmap.get_yticklabels()
+                                ])
 
-                            plt.setp(fig.ax_heatmap.get_xticklabels(), rotation=45, horizontalalignment='right', fontsize=10, fontweight='bold')
-
-                            cbar_label = 'Z-score' if normalize_heatmap == "Z-score" else 'Abundance'
-                            fig.cax.set_ylabel(cbar_label, fontsize=12, fontweight='bold')
-
-                            handles = [mpatches.Patch(color=group_palette[g], label=g) for g in unique_groups if g in group_palette]
-                            fig.ax_col_dendrogram.legend(handles=handles, title="Group", loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=True)
+                            cbar_label = "Z-score" if normalize_heatmap == "Z-score" else "Abundance"
+                            handles = [
+                                mpatches.Patch(color=group_palette[g], label=g)
+                                for g in unique_groups
+                                if g in group_palette
+                            ]
+                            figure_style.finalize_clustermap(
+                                fig,
+                                cbar_label=cbar_label,
+                                legend_handles=handles,
+                                xlabel="Samples",
+                                ylabel="Proteins",
+                            )
 
                             show_figure(fig.fig)
                             ss["report_heatmap_fig"] = fig.fig
@@ -4230,64 +4071,46 @@ def main():
                                 if sig_profile_df.empty:
                                     st.warning("No significant proteins pass the selected thresholds.")
                                 else:
-                                    top_n_genes = int(ss.get("prof_top_n_genes", 6))
-                                    top_gene_names = (
-                                        sig_profile_df.dropna(subset=[gene_col_name])
-                                        .sort_values(metric)
-                                        [gene_col_name]
-                                        .astype(str)
-                                        .drop_duplicates()
-                                        .head(top_n_genes)
-                                        .tolist()
+                                    top_n_genes = int(ss.get("prof_top_n_genes", 10))
+                                    # Chosen the way the glyco box plots choose
+                                    # their markers, so "up-down" keeps both
+                                    # directions on the page instead of filling
+                                    # it with whichever one dominates.
+                                    top_gene_names = select_top_profile_genes(
+                                        sig_profile_df,
+                                        gene_col_name=gene_col_name,
+                                        metric=metric,
+                                        top_n=top_n_genes,
+                                        top_mode=ss.get("prof_top_mode", "up-down"),
                                     )
 
                                     if not top_gene_names:
                                         st.warning("No protein identifiers are available for the selected significant rows.")
                                     else:
                                         st.markdown(f"##### Protein profiles for top {len(top_gene_names)} significant proteins")
-                                        profile_figs = []
-                                        profile_gene_names = []
+                                        # One set of pages serves both the screen
+                                        # and the PDF, so the download cannot come
+                                        # out at a different size from the display.
+                                        profile_pages = build_protein_profile_pages_tp_lf(
+                                            res=res,
+                                            expr=expr,
+                                            gene_col_name=gene_col_name,
+                                            gene_names=top_gene_names,
+                                            group_labels=ss["global_group_labels"],
+                                            group_samples=ss["global_group_samples"],
+                                            pretty_labels=pretty_labels,
+                                            palette=palette,
+                                            sig_metric=metric,
+                                        )
 
-                                        for gene_name in top_gene_names:
-                                            fig = create_protein_profile_figure_tp_lf(
-                                                res=res,
-                                                expr=expr,
-                                                gene_col_name=gene_col_name,
-                                                gene_name=gene_name,
-                                                group_labels=ss["global_group_labels"],
-                                                group_samples=ss["global_group_samples"],
-                                                pretty_labels=pretty_labels,
-                                                palette=palette,
-                                                annotate_stats=True,
-                                                sig_metric=metric,
-                                            )
-                                            if fig is not None:
-                                                profile_figs.append(fig)
-                                                profile_gene_names.append(gene_name)
-
-                                        if profile_figs:
-                                            grid_fig = create_profile_grid_figure_tp_lf(
-                                                figures=profile_figs,
-                                                gene_names=profile_gene_names,
-                                                n_cols=4,
-                                                panel_width=4.2,
-                                                panel_height=3.8,
-                                                dpi=220,
-                                            )
-
-                                            if grid_fig is not None:
-                                                # Display one combined figure so double-click/zoom opens the whole grid.
-                                                show_figure(grid_fig, use_container_width=True)
-                                                ss["report_boxplot_fig"] = grid_fig
-                                            else:
-                                                ss["report_boxplot_fig"] = profile_figs[0]
+                                        if profile_pages:
+                                            for page_fig in profile_pages:
+                                                show_figure(page_fig, use_container_width=True)
+                                            ss["report_boxplot_fig"] = profile_pages[0]
 
                                             try:
                                                 profile_pdf_bytes = build_profile_pdf_bytes_tp_lf(
-                                                    figures=profile_figs,
-                                                    gene_names=profile_gene_names,
-                                                    n_cols=5,
-                                                    n_rows=2,
+                                                    figures=profile_pages,
                                                 )
                                                 add_bytes_download_button_tp_lf(
                                                     label="Download Protein Profiles PDF",

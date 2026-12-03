@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import matplotlib as mpl
+import figure_style
 import matplotlib.pyplot as plt
 import matplotlib.transforms as transforms
 from matplotlib.patches import Ellipse
@@ -209,7 +210,7 @@ def create_pca_plot(
     plot_df = pc_df[~pc_df["Outlier"]].copy() if hide_outliers else pc_df.copy()
 
     # Plot
-    fig, ax = plt.subplots(figsize=(6, 5))
+    fig, ax = plt.subplots(figsize=(8.5, 6))
 
     sns.scatterplot(
         data=plot_df,
@@ -267,14 +268,22 @@ def create_pca_plot(
         ax.relim()
         ax.autoscale_view()
 
-    ax.set_title(title, fontsize=15)
-    ax.set_xlabel(f"{pc_x} ({pc_vars[pc_x]:.1f}%)")
-    ax.set_ylabel(f"{pc_y} ({pc_vars[pc_y]:.1f}%)")
+    # The glyco PCA sets no size on its title, so it inherits axes.titlesize,
+    # which is 1.2x the base size both apps set in rcParams. Left to inherit
+    # here too, so the two stay in step if that base size is ever changed.
+    ax.set_title(title, fontweight="bold")
+    figure_style.style_labels(
+        ax,
+        xlabel=f"{pc_x} ({pc_vars[pc_x]:.1f}%)",
+        ylabel=f"{pc_y} ({pc_vars[pc_y]:.1f}%)",
+    )
+    figure_style.style_axes(ax)
 
     # Removed Grid!
     ax.grid(False) 
     
-    plt.legend(title="Group", title_fontsize=12, fontsize=11, loc='upper left', bbox_to_anchor=(1.02, 1))
+    plt.legend(title="Group", title_fontsize=figure_style.AXIS_LABEL,
+               fontsize=figure_style.AXIS_LABEL, loc='upper left', bbox_to_anchor=(1.02, 1))
     plt.tight_layout()
 
     show_figure(fig)

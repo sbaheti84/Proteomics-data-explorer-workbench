@@ -15,6 +15,7 @@ from typing import Callable, Optional
 
 import numpy as np
 import pandas as pd
+import figure_style
 import streamlit as st
 import plotly.express as px
 import matplotlib.pyplot as plt
@@ -79,11 +80,15 @@ def tp_values_are_log2() -> bool:
     return True
 
 
-def style_relative_abundance_axis(ax):
+def style_relative_abundance_axis(ax, show_ylabel: bool = True):
     """Zero at the bottom, 100 for the highest sample, ticks every 20."""
     ax.set_ylim(*RELATIVE_ABUNDANCE_LIMITS)
     ax.set_yticks(RELATIVE_ABUNDANCE_TICKS)
-    ax.set_ylabel(RELATIVE_ABUNDANCE_LABEL, fontweight="bold", fontsize=11)
+    ax.set_ylabel(
+        RELATIVE_ABUNDANCE_LABEL if show_ylabel else "",
+        fontweight=figure_style.LABEL_WEIGHT,
+        fontsize=figure_style.AXIS_LABEL,
+    )
 
 
 def _tp_env_to_bool(value):
@@ -458,6 +463,7 @@ def create_static_volcano_plot_common(
     test_label: str = "Test",
     show_fc_lines: bool = False,
     show_title: bool = False,
+    top_mode: str = "up-down",
 ):
     """Create a reusable static volcano plot for Total Protein TMT and LFQ."""
     plot_df = _prepare_volcano_df(res, metric)
@@ -467,7 +473,10 @@ def create_static_volcano_plot_common(
     mask_sig = mask_up | mask_dn
     mask_ns = ~mask_sig
 
-    fig, ax = plt.subplots(figsize=(8.5, 6.5))
+    # Sized as the glyco app sizes its volcano: wide enough for the gene labels
+    # and taller as more are asked for, instead of a fixed canvas that crowds
+    # them together.
+    fig, ax = plt.subplots(figsize=(14.5, 8.5 + 0.14 * max(0, int(top_n_annot))))
 
     ax.scatter(
         plot_df.loc[mask_ns, "log2FC"],
@@ -499,52 +508,40 @@ def create_static_volcano_plot_common(
         ax.axvline(fc_thresh, color="black", linestyle="--", linewidth=1)
         ax.axvline(-fc_thresh, color="black", linestyle="--", linewidth=1)
 
+    # Labels placed as the glyco app places them: on an arc around the point
+    # cloud, paired to the nearest free anchor so the leader lines do not cross,
+    # and nudged apart so two labels cannot overlap. The previous version put
+    # each label beside its own point, which piled them on top of each other and
+    # over the legend whenever the top hits sat close together.
     if top_n_annot and top_n_annot > 0 and gene_col_name and gene_col_name in plot_df.columns:
-        annot_df = plot_df.loc[mask_sig].copy()
-        if not annot_df.empty:
-            annot_df["abs_log2FC"] = annot_df["log2FC"].abs()
-            annot_df = (
-                annot_df.sort_values([metric, "abs_log2FC"], ascending=[True, False])
-                .head(int(top_n_annot))
-            )
+        hits = figure_style.select_top_hits(
+            plot_df, metric, "log2FC", alpha_thr, fc_thresh,
+            int(top_n_annot), top_mode)
+        hits = hits[hits[gene_col_name].astype(str).str.strip().str.lower().ne("nan")]
+        hits = hits[hits[gene_col_name].astype(str).str.strip().ne("")]
 
-            texts = []
-            x_span = max(float(plot_df["log2FC"].max() - plot_df["log2FC"].min()), 1.0)
-            y_span = max(float(plot_df["-log10(metric)"].max() - plot_df["-log10(metric)"].min()), 1.0)
+        if not hits.empty:
+            left, right, x_lo, x_hi, y_hi = figure_style.fan_anchors(
+                hits, plot_df, "log2FC", "-log10(metric)", alpha_thr, int(top_n_annot))
 
-            for _, row in annot_df.iterrows():
-                label = str(row.get(gene_col_name, "")).strip()
-                if not label or label.lower() == "nan":
-                    continue
+            spacing = max(y_hi - float(plot_df["-log10(metric)"].min()), 1.0) * 0.045
+            for side, align in ((left, "right"), (right, "left")):
+                for row, anchor in side:
+                    point = (float(row["log2FC"]), float(row["-log10(metric)"]))
+                    text_y = figure_style.draw_leader(ax, point, anchor, spacing)
+                    ax.text(
+                        anchor[0], text_y, str(row[gene_col_name]).strip(),
+                        fontsize=figure_style.ANNOTATION, fontweight="bold",
+                        color="black", ha=align, va="bottom", zorder=6,
+                    )
 
-                x = float(row["log2FC"])
-                y = float(row["-log10(metric)"])
-                dx = 0.015 * x_span if x >= 0 else -0.015 * x_span
-                dy = 0.015 * y_span
-
-                txt = ax.text(
-                    x + dx,
-                    y + dy,
-                    label,
-                    fontsize=8,
-                    fontweight="bold",
-                    color="black",
-                    ha="left" if x >= 0 else "right",
-                    va="bottom",
-                )
-                texts.append(txt)
-                ax.plot([x, x + dx], [y, y + dy], color="gray", linewidth=0.5, alpha=0.7)
-
-            if HAS_ADJUST_TEXT and texts:
-                adjust_text(
-                    texts,
-                    ax=ax,
-                    arrowprops=dict(arrowstyle="-", color="gray", lw=0.5, alpha=0.7),
-                )
+            ax.set_xlim(x_lo, x_hi)
+            ax.set_ylim(0, y_hi)
 
     if show_title:
         ax.set_title(
             f"Volcano Plot ({metric} < {alpha_thr}, |log2FC| > {fc_thresh})",
+            fontsize=figure_style.PANEL_TITLE,
             fontweight="bold",
         )
 
@@ -560,7 +557,8 @@ def create_static_volcano_plot_common(
     )
 
     ax.grid(False)
-    ax.legend(frameon=False, fontsize=8, loc="upper right")
+    figure_style.style_axes(ax)
+    ax.legend(frameon=False, fontsize=figure_style.LEGEND, loc="upper right")
 
     for spine in ["top", "right"]:
         ax.spines[spine].set_visible(False)
@@ -640,12 +638,13 @@ def create_static_ma_plot_common(
     control_label: str = "Control",
     test_label: str = "Test",
     show_title: bool = False,
+    top_mode: str = "up-down",
 ):
     """Create a reusable static MA plot for Total Protein TMT and LFQ."""
     plot_df = _prepare_ma_df(res, metric, mean_cols)
     sig_mask = (plot_df[metric] <= alpha_thr) & (plot_df["log2FC"].abs() >= fc_thresh)
 
-    fig, ax = plt.subplots(figsize=(8, 6))
+    fig, ax = plt.subplots(figsize=(10.5, 7.0))
 
     ax.scatter(
         plot_df.loc[~sig_mask, "Average_Intensity"],
@@ -669,7 +668,14 @@ def create_static_ma_plot_common(
     ax.axhline(-fc_thresh, color="gray", linestyle="--", linewidth=0.9)
 
     if top_n_annot > 0 and gene_col_name and gene_col_name in plot_df.columns:
-        annot_df = plot_df.loc[sig_mask].sort_values(metric).head(int(top_n_annot))
+        # The same choosing the volcano does. Sorting on the metric and taking
+        # the head, which is what this used to do, fills the labels with
+        # whichever direction happens to carry the smallest p-values: on a
+        # comparison with a strong up signal every label landed above the line
+        # and the down side went unnamed.
+        annot_df = figure_style.select_top_hits(
+            plot_df, metric, "log2FC", alpha_thr, fc_thresh,
+            int(top_n_annot), top_mode)
         texts = []
 
         for _, row in annot_df.iterrows():
@@ -681,7 +687,7 @@ def create_static_ma_plot_common(
                 row["Average_Intensity"],
                 row["log2FC"],
                 label,
-                fontsize=8,
+                fontsize=figure_style.ANNOTATION,
                 fontweight="bold",
                 color="black",
             )
@@ -695,7 +701,7 @@ def create_static_ma_plot_common(
             )
 
     if show_title:
-        ax.set_title("MA Plot", fontweight="bold")
+        ax.set_title("MA Plot", fontsize=figure_style.PANEL_TITLE, fontweight="bold")
 
     ax.set_xlabel(
         r"Average Intensity (log$_2$)",
@@ -709,7 +715,8 @@ def create_static_ma_plot_common(
     )
 
     ax.grid(False)
-    ax.legend(frameon=False, fontsize=8, loc="best")
+    figure_style.style_axes(ax)
+    ax.legend(frameon=False, fontsize=figure_style.LEGEND, loc="best")
 
     for spine in ["top", "right"]:
         ax.spines[spine].set_visible(False)
@@ -764,6 +771,295 @@ def create_interactive_ma_plot_common(
 
     fig.update_layout(**layout_kwargs)
     return fig
+
+
+# =============================================================================
+# Protein box plots (the "protein profile" panels)
+# =============================================================================
+# One implementation for both proteome apps, drawn the way the glyco app draws
+# its glycopeptide box plots. The two apps had a copy each and the copies had
+# drifted: the TMT one carried 12 point labels, the label-free one 9 point with
+# a 7 point footer, and neither drew the grid as real axes.
+#
+# The grid matters more than the point sizes. Both apps used to render each
+# protein as its own figure, save it to a PNG and paste the pictures into a
+# second figure. matplotlib then scaled each picture to fit its cell, so the
+# text came out at whatever size the cell happened to be: four proteins gave
+# large labels, twelve gave small ones, and neither matched a glyco panel. Here
+# the panels are axes in one figure, as they are in the glyco app, so 12 point
+# is 12 point however many proteins are on the page.
+
+
+def _protein_profile_panel_data(res, expr, gene_col_name, gene_name,
+                                group_labels, group_samples, pretty_labels):
+    """The values for one protein, as a long table with a Group column."""
+    gene_rows = (
+        res.loc[res[gene_col_name].astype(str) == str(gene_name), "RowID"]
+        .dropna()
+        .tolist()
+    )
+    valid_rows = [r for r in gene_rows if r in expr.index]
+    if not valid_rows:
+        return None, [], False
+
+    plot_data = (
+        expr.loc[valid_rows]
+        .copy()
+        .reset_index()
+        .melt(id_vars="RowID", var_name="Sample", value_name="Abundance")
+    )
+
+    mapping = {}
+    for grp_label, grp_cols in zip(group_labels, group_samples):
+        for c in grp_cols:
+            mapping[pretty_labels.get(c, c)] = grp_label
+
+    plot_data["Group"] = plot_data["Sample"].map(mapping)
+    plot_data = plot_data.dropna(subset=["Group"])
+    if plot_data.empty:
+        return None, [], False
+
+    # Drawn as a share of the highest sample in the panel, so the scale reads
+    # the same way as the glycopeptide box plots: the top point is 100% and the
+    # axis starts at zero. Falls back to the raw values when there is nothing
+    # positive to scale against.
+    relative = to_relative_abundance(plot_data["Abundance"], is_log2=tp_values_are_log2())
+    use_relative = relative is not None
+    if use_relative:
+        plot_data["Abundance"] = relative.to_numpy()
+
+    unique_groups = [g for g in group_labels if g in plot_data["Group"].values]
+    return plot_data, unique_groups, use_relative
+
+
+def draw_protein_profile_axes(ax, res, expr, gene_col_name, gene_name,
+                              group_labels, group_samples, pretty_labels,
+                              palette=None, annotate_stats=True,
+                              sig_metric=None, show_ylabel=True):
+    """
+    Draw one protein onto a given axes, glyco box plot conventions throughout.
+
+    Returns True when something was drawn. Takes an axes rather than making its
+    own figure so the single-protein view and the grid are the same drawing.
+    """
+    import seaborn as sns
+
+    plot_data, unique_groups, use_relative = _protein_profile_panel_data(
+        res, expr, gene_col_name, gene_name,
+        group_labels, group_samples, pretty_labels,
+    )
+    if plot_data is None or not unique_groups:
+        return False
+
+    ax.grid(False)
+
+    # The glyco box plots' own default pair, so an unconfigured proteome panel
+    # comes up the same colours as an unconfigured glyco one.
+    colours = {
+        **figure_style.group_colors(unique_groups, figure_style.BOXPLOT_GROUP_COLORS),
+        **(palette or {}),
+    }
+
+    # hue plus legend=False rather than a bare palette: seaborn 0.14 drops the
+    # bare form, and 0.13 warns about it on every panel drawn.
+    sns.boxplot(data=plot_data, x="Group", y="Abundance", hue="Group",
+                palette=colours, legend=False, ax=ax,
+                width=figure_style.BOX_WIDTH, fliersize=0, order=unique_groups)
+    sns.stripplot(data=plot_data, x="Group", y="Abundance", color="black",
+                  dodge=False, size=figure_style.BOX_STRIP_SIZE,
+                  alpha=figure_style.BOX_STRIP_ALPHA, ax=ax,
+                  jitter=figure_style.BOX_STRIP_JITTER, order=unique_groups)
+
+    ax.set_title(str(gene_name), pad=14, fontweight=figure_style.LABEL_WEIGHT,
+                 fontsize=figure_style.PANEL_TITLE)
+
+    if use_relative:
+        y_limits, y_ticks = RELATIVE_ABUNDANCE_LIMITS, RELATIVE_ABUNDANCE_TICKS
+        y_label = RELATIVE_ABUNDANCE_LABEL
+    else:
+        y_limits, y_ticks = None, None
+        y_label = "Normalized Abundance"
+
+    figure_style.style_box_axis(
+        ax,
+        y_label=y_label,
+        show_ylabel=show_ylabel,
+        xticklabels=unique_groups,
+        y_limits=y_limits,
+        y_ticks=y_ticks,
+        rotation=0,
+    )
+
+    # After the axis is styled, so the bracket is placed against the final
+    # limits. The value is the one the results table holds, which is the one
+    # the volcano plot reads, rather than a second test run here.
+    if annotate_stats and len(unique_groups) >= 2:
+        metric = sig_metric
+        if metric is None:
+            metric = "q-value" if "q-value" in res.columns else (
+                "p-value" if "p-value" in res.columns else None)
+        if metric and metric in res.columns:
+            value = (
+                res.loc[res[gene_col_name].astype(str) == str(gene_name), metric]
+                .apply(pd.to_numeric, errors="coerce")
+                .min()
+            )
+            figure_style.annotate_pair_significance(ax, value)
+
+    return True
+
+
+def create_protein_profile_figure_common(res, expr, gene_col_name, gene_name,
+                                         group_labels, group_samples, pretty_labels,
+                                         palette=None, annotate_stats=True,
+                                         sig_metric=None,
+                                         show_significance_legend=True):
+    """One protein on its own, at the size one glyco box plot panel is drawn at."""
+    fig, ax = plt.subplots(
+        figsize=(figure_style.BOX_PANEL_WIDTH * 1.6, figure_style.BOX_PANEL_HEIGHT))
+
+    drawn = draw_protein_profile_axes(
+        ax, res, expr, gene_col_name, gene_name,
+        group_labels, group_samples, pretty_labels,
+        palette=palette, annotate_stats=annotate_stats,
+        sig_metric=sig_metric, show_ylabel=True,
+    )
+    if not drawn:
+        plt.close(fig)
+        return None
+
+    legend = (figure_style.significance_legend_text(sig_metric or "p-value")
+              if show_significance_legend else None)
+    figure_style.finalize_box_grid(fig, legend)
+    return fig
+
+
+def build_protein_profile_pages(res, expr, gene_col_name, gene_names,
+                                group_labels, group_samples, pretty_labels,
+                                palette=None, sig_metric=None,
+                                cols_per_row=None, plots_per_page=None,
+                                show_significance_legend=True):
+    """
+    The protein box plots as pages of real axes, five to a row and ten to a
+    page, which is the glyco app's grid.
+
+    Returns a list of figures, one per page. The caller shows them and puts the
+    same figures in the PDF, so the screen and the download cannot disagree.
+    """
+    import math
+    import matplotlib.gridspec as gridspec
+
+    cols_per_row = int(cols_per_row or figure_style.BOX_COLS_PER_ROW)
+    plots_per_page = int(plots_per_page or figure_style.BOX_PLOTS_PER_PAGE)
+    legend = (figure_style.significance_legend_text(sig_metric or "p-value")
+              if show_significance_legend else None)
+
+    names = [g for g in gene_names if g is not None]
+    pages = []
+
+    for start in range(0, len(names), plots_per_page):
+        page_names = names[start:start + plots_per_page]
+        n_rows = math.ceil(len(page_names) / cols_per_row)
+
+        fig = plt.figure(figsize=(cols_per_row * figure_style.BOX_PANEL_WIDTH,
+                                  n_rows * figure_style.BOX_PANEL_HEIGHT))
+        gs = gridspec.GridSpec(n_rows, cols_per_row, figure=fig)
+
+        drew_any = False
+        for idx, gene_name in enumerate(page_names):
+            row, col = divmod(idx, cols_per_row)
+            ax = fig.add_subplot(gs[row, col])
+            drawn = draw_protein_profile_axes(
+                ax, res, expr, gene_col_name, gene_name,
+                group_labels, group_samples, pretty_labels,
+                palette=palette, annotate_stats=True,
+                sig_metric=sig_metric,
+                # Only the first panel of a row carries the y title, as in the
+                # glyco grid; repeating it five times across a row is what used
+                # to squeeze the panels.
+                show_ylabel=(col == 0),
+            )
+            if drawn:
+                drew_any = True
+            else:
+                ax.axis("off")
+
+        for k in range(len(page_names), n_rows * cols_per_row):
+            fig.add_subplot(gs[k // cols_per_row, k % cols_per_row]).axis("off")
+
+        if not drew_any:
+            plt.close(fig)
+            continue
+
+        figure_style.finalize_box_grid(fig, legend)
+        pages.append(fig)
+
+    return pages
+
+
+def build_profile_pdf_from_pages(pages) -> bytes:
+    """The displayed pages as a PDF, so the file matches what is on screen."""
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    if not pages:
+        raise ValueError("No protein profile figures were available for PDF export.")
+
+    buffer = BytesIO()
+    with PdfPages(buffer) as pdf:
+        for fig in pages:
+            pdf.savefig(fig, bbox_inches="tight")
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+def select_top_profile_genes(res, gene_col_name, metric, top_n,
+                             top_mode="up-down", fc_col="log2FC",
+                             sig_mask=None):
+    """
+    Which proteins the box plot grid shows, chosen as the glyco app chooses the
+    markers for its own grid.
+
+    "up-down" splits the budget between the two directions. Without it a
+    comparison where one direction dominates fills the whole grid with that
+    direction, which is what the proteome apps did: they sorted on the metric
+    and took the head.
+    """
+    frame = res if sig_mask is None else res.loc[sig_mask]
+    frame = frame.dropna(subset=[gene_col_name, metric]).copy()
+    if frame.empty:
+        return []
+
+    frame[metric] = pd.to_numeric(frame[metric], errors="coerce")
+    frame = frame.dropna(subset=[metric])
+
+    # An ANOVA result has no fold change, so there is no up or down to split by
+    # and the mode does not apply.
+    if fc_col not in frame.columns or top_mode not in figure_style.TOP_HIT_MODES:
+        ordered = frame.sort_values(metric)
+    else:
+        frame[fc_col] = pd.to_numeric(frame[fc_col], errors="coerce")
+        frame = frame.dropna(subset=[fc_col])
+        if frame.empty:
+            return []
+        if top_mode == "up":
+            ordered = frame[frame[fc_col] > 0].sort_values(metric)
+        elif top_mode == "down":
+            ordered = frame[frame[fc_col] < 0].sort_values(metric)
+        elif top_mode == "up-down":
+            half, extra = top_n // 2, top_n % 2
+            up = frame[frame[fc_col] > 0].sort_values(metric).head(half + extra)
+            down = frame[frame[fc_col] < 0].sort_values(metric).head(half)
+            ordered = pd.concat([up, down])
+        else:
+            ordered = frame.sort_values(metric)
+
+    return (
+        ordered[gene_col_name]
+        .astype(str)
+        .drop_duplicates()
+        .head(int(top_n))
+        .tolist()
+    )
 
 
 # =============================================================================

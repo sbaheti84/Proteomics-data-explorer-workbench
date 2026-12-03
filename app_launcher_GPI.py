@@ -37,6 +37,7 @@ from PIL import Image
 import urllib3
 from figure_utils import show_figure, close_figure  # draw a figure, then free it
 import occupancy  # glycopeptide abundance over a denominator from the same samples
+import figure_style  # the shared figure conventions, read out of the glyco app
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 try:
@@ -48,18 +49,11 @@ except Exception:
 # -----------------------------------------------------------------------------
 # Global style
 # -----------------------------------------------------------------------------
-mpl.rcParams.update({
-    "font.family": "sans-serif",
-    "font.sans-serif": ["Helvetica", "Arial", "Nimbus Sans", "DejaVu Sans"],
-    "font.weight": "bold",
-    "font.size": 11,
-    "axes.labelweight": "bold",
-    "axes.titleweight": "bold",
-    "svg.fonttype": "none",
-    "pdf.fonttype": 42,
-    "ps.fonttype": 42,
-})
-sns.set_style("whitegrid")
+# The glyco app's own defaults: 12 point base rather than 11, and no grid.
+# This app used to set a seaborn style of "whitegrid", which drew horizontal
+# and vertical rules behind every plot in it. The glyco app draws axis lines
+# and nothing else.
+figure_style.apply_global_style()
 
 try:
     from upsetplot import UpSet, from_contents
@@ -476,6 +470,52 @@ def add_plotly_download_buttons(fig, base_filename: str = "interactive_plot"):
         add_bytes_download_button("Download Interactive HTML", html_bytes, f"{base_filename}.html", key_suffix=f"{base_filename}_html")
 
 
+def show_plot(fig_plotly, base_filename: str, static_builder=None,
+              key: str = None, label: str = "Plot type"):
+    """
+    One interactive plot and its static twin, chosen the way the glyco app
+    lets you choose between them.
+
+    An interactive plot is a web page. Turning one into an image needs a
+    browser installed next to the app, which is not there on the hosted site
+    or in the packaged builds, so an interactive plot cannot be put in a paper.
+    Static is therefore the default, as it is on the glyco volcano, and the
+    interactive one is there for looking around in.
+
+    static_builder is called only when the static view is showing, so the
+    matplotlib figure is not built for a plot nobody is looking at.
+    """
+    widget_key = f"plot_mode_{key or base_filename}"
+
+    mode = "Interactive"
+    if static_builder is not None:
+        mode = st.radio(
+            label,
+            ["Static", "Interactive"],
+            index=0,
+            horizontal=True,
+            key=widget_key,
+            help=("Static is a matplotlib figure and can be saved as PNG, SVG "
+                  "or PDF. Interactive is a Plotly chart with hover and zoom."),
+        )
+
+    if mode == "Static" and static_builder is not None:
+        try:
+            fig_static = static_builder()
+        except Exception as exc:
+            fig_static = None
+            st.warning(f"Could not draw the static version: {exc}")
+        if fig_static is not None:
+            show_figure(fig_static)
+            add_plot_download_buttons(fig_static, base_filename)
+            return
+        st.caption("Falling back to the interactive version.")
+
+    figure_style.style_plotly(fig_plotly)
+    st.plotly_chart(fig_plotly, width="stretch", config={"displaylogo": False})
+    add_plotly_download_buttons(fig_plotly, base_filename)
+
+
 @st.cache_data(show_spinner=False)
 def read_table(uploaded_file) -> pd.DataFrame:
     if uploaded_file is None:
@@ -688,13 +728,242 @@ def detect_glycosite_col(df: pd.DataFrame) -> Optional[str]:
 
 
 def _clean_site_value(value: object) -> str:
+    """
+    One site, written once.
+
+    Search engines list a position per matching protein accession, so a
+    peptide that maps to two accessions of the same protein comes through as
+    "226;226" and a site picker fills up with 226;226, 1328;1328, 1391;1391.
+    The repeats say nothing about the biology: it is one asparagine. Repeated
+    positions are collapsed and the order of genuinely different ones is kept,
+    so a peptide carrying two real sites still reads "226;310".
+    """
     if pd.isna(value):
         return "UnknownSite"
     text = str(value).strip()
     if not text or text.lower() in {"nan", "none", "na"}:
         return "UnknownSite"
     text = re.sub(r"\s+", "", text)
-    return text
+
+    parts = [p for p in re.split(r"[;,/|]", text) if p]
+    unique = list(dict.fromkeys(parts))
+    return ";".join(unique) if unique else text
+
+
+GPI_DEFAULT_GROUP_LABELS = ("Control", "Test")
+
+# One set of colours for the whole app, picked by the user. The glyco app lets
+# the colours be chosen on each plot; here the same three statuses appear on
+# the volcano, the waterfall and the evidence plot, and the same two groups on
+# every box plot, so they are chosen once and every plot reads the answer
+# rather than asking the same question six times.
+GPI_DEFAULT_COLORS = {
+    "group1": figure_style.BOXPLOT_GROUP_COLORS[0],
+    "group2": figure_style.BOXPLOT_GROUP_COLORS[1],
+    "up": "#d62728",
+    "down": "#1f77b4",
+    "ns": "#cccccc",
+    "scale": "coolwarm",
+}
+
+GPI_COLOR_SCALES = ["coolwarm", "RdBu_r", "bwr", "PiYG", "viridis", "magma"]
+
+# Taken from the glyco app, which reads these codes the same way:
+#   four numbers  -> Hex HexNAc NeuAc Fuc
+#   five numbers  -> Hex HexNAc NeuAc Fuc NeuGc
+GLYCAN_RESIDUE_ORDER_4 = ["Hex", "HexNAc", "NeuAc", "Fuc"]
+GLYCAN_RESIDUE_ORDER_5 = ["Hex", "HexNAc", "NeuAc", "Fuc", "NeuGc"]
+
+
+def gpi_colors() -> dict:
+    """The colours every plot in this app draws with."""
+    stored = ss.get("gpi_colors") or {}
+    return {**GPI_DEFAULT_COLORS, **{k: v for k, v in stored.items() if v}}
+
+
+def gpi_status_colors() -> dict:
+    """The three significance statuses, under every name the plots use."""
+    chosen = gpi_colors()
+    return {
+        "Significant glyco up": chosen["up"],
+        "Significant glyco down": chosen["down"],
+        "Up regulated": chosen["up"],
+        "Down regulated": chosen["down"],
+        "Not significant": chosen["ns"],
+        "Non Significant": chosen["ns"],
+    }
+
+
+def format_glycan_label(value: object, keep_code: bool = True) -> str:
+    """
+    A glycan composition written so it can be read.
+
+    The search output gives a run of counts, "2 2 0 0", which says nothing
+    unless you already know what each position counts. The glyco app reads
+    them as Hex, HexNAc, NeuAc, Fuc and a fifth for NeuGc, so the same order
+    is used here: "2 2 0 0" becomes Hex2HexNAc2. Anything that is not a run of
+    numbers is left exactly as it came.
+    """
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return ""
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none", "na"}:
+        return ""
+
+    parts = text.replace(",", " ").replace("-", " ").split()
+    if not all(p.isdigit() for p in parts) or len(parts) not in (4, 5):
+        return text
+
+    order = GLYCAN_RESIDUE_ORDER_4 if len(parts) == 4 else GLYCAN_RESIDUE_ORDER_5
+    counts = [int(p) for p in parts]
+    named = "".join(f"{name}{count}" for name, count in zip(order, counts) if count > 0)
+    if not named:
+        return text
+    return f"{named} ({text})" if keep_code else named
+
+
+def gpi_group_labels() -> list:
+    """
+    What the two groups are called, as the user named them.
+
+    This app used to call them Control and Test everywhere, in the pickers and
+    on every plot, without ever asking. That is wrong whenever the comparison
+    is not a control and a treatment, which is most of them: patient and
+    healthy, wild type and knockout, before and after. The glyco app asks for
+    a label beside each group's columns; this does the same, and every plot
+    reads the answer from here.
+    """
+    stored = ss.get("gpi_group_labels") or list(GPI_DEFAULT_GROUP_LABELS)
+    first = str(stored[0]).strip() or GPI_DEFAULT_GROUP_LABELS[0]
+    second = str(stored[1]).strip() or GPI_DEFAULT_GROUP_LABELS[1]
+    return [first, second]
+
+
+def gpi_groups(channels=None) -> dict:
+    """
+    The two groups, as set once for the whole app.
+
+    Falls back to the first half and second half of the channels so a plot
+    still draws before the setup block has been opened, rather than quietly
+    collapsing every sample into one box as it used to.
+    """
+    labels = gpi_group_labels()
+    stored = ss.get("gpi_groups") or {}
+    channels = list(channels or stored.get("channels") or [])
+
+    first = [c for c in (stored.get("first") or []) if not channels or c in channels]
+    second = [c for c in (stored.get("second") or []) if not channels or c in channels]
+
+    if (not first or not second) and channels:
+        half = max(1, len(channels) // 2)
+        first = first or channels[:half]
+        second = second or [c for c in channels[half:] if c not in first]
+
+    return {"labels": labels, "first": first, "second": second}
+
+
+def render_group_and_color_setup(channels, key_prefix: str = "gpi_setup"):
+    """
+    Groups and colours for the whole app, asked once.
+
+    They used to be asked twice and assumed a third time: the normalization
+    step had its own pair of channel pickers, the abundance plot had another,
+    and everything else just called the groups Control and Test. Setting them
+    in one place is the shape the glyco app's first step has.
+    """
+    channels = list(channels or [])
+    current = gpi_groups(channels)
+    chosen = gpi_colors()
+
+    with st.expander("Groups & plot colours", expanded=False):
+        st.caption(
+            "Set once, used by every plot in this app: the box plots, the "
+            "volcano, the waterfall and the evidence plot."
+        )
+
+        name_cols = st.columns(2)
+        with name_cols[0]:
+            first_label = st.text_input("Group 1 label", value=current["labels"][0],
+                                        key=f"{key_prefix}_g1_label")
+        with name_cols[1]:
+            second_label = st.text_input("Group 2 label", value=current["labels"][1],
+                                         key=f"{key_prefix}_g2_label")
+        ss["gpi_group_labels"] = [
+            str(first_label).strip() or GPI_DEFAULT_GROUP_LABELS[0],
+            str(second_label).strip() or GPI_DEFAULT_GROUP_LABELS[1],
+        ]
+        labels = gpi_group_labels()
+
+        if channels:
+            chan_cols = st.columns(2)
+            with chan_cols[0]:
+                first = st.multiselect(
+                    f"{labels[0]} channels", channels,
+                    default=[c for c in current["first"] if c in channels],
+                    key=f"{key_prefix}_g1_channels",
+                )
+            with chan_cols[1]:
+                second = st.multiselect(
+                    f"{labels[1]} channels", [c for c in channels if c not in first],
+                    default=[c for c in current["second"] if c in channels and c not in first],
+                    key=f"{key_prefix}_g2_channels",
+                )
+            ss["gpi_groups"] = {"channels": channels, "first": first, "second": second}
+            if not first or not second:
+                st.info("Pick at least one channel for each group.")
+
+        st.markdown("**Plot colours**")
+        colour_cols = st.columns(5)
+        picked = {}
+        for column, (field, caption) in zip(colour_cols, [
+            ("group1", labels[0]),
+            ("group2", labels[1]),
+            ("up", "Significant up"),
+            ("down", "Significant down"),
+            ("ns", "Not significant"),
+        ]):
+            with column:
+                picked[field] = st.color_picker(caption, chosen[field],
+                                                key=f"{key_prefix}_color_{field}")
+
+        picked["scale"] = st.selectbox(
+            "Colour scale for fold-change maps",
+            GPI_COLOR_SCALES,
+            index=(GPI_COLOR_SCALES.index(chosen["scale"])
+                   if chosen["scale"] in GPI_COLOR_SCALES else 0),
+            key=f"{key_prefix}_color_scale",
+            help="Used where a plot colours points by a number rather than by "
+                 "a category, such as the glycoform map.",
+        )
+        ss["gpi_colors"] = picked
+
+    return gpi_groups(channels)
+
+
+# gpi_group_label_inputs is gone: the labels are set in one place,
+# render_group_and_color_setup, rather than in each panel.
+
+
+def format_site_label(value: object, prefix: str = "Asn") -> str:
+    """
+    A site written the way it should be read, wherever it is shown.
+
+    The repeat-collapsing also happens in add_glycosite_key, which is what the
+    grouping uses. It is repeated here because the frame reaching a plot may
+    have been built and cached before that cleaning existed: a cached table is
+    not rebuilt when a helper it called changes. Doing it again at the moment
+    of display costs nothing and cannot be stale.
+    """
+    cleaned = _clean_site_value(value)
+    if cleaned == "UnknownSite":
+        return cleaned
+    parts = []
+    for part in cleaned.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        parts.append(part if part[:1].isalpha() else f"{prefix}{part}")
+    return ";".join(parts) if parts else cleaned
 
 
 def add_glycosite_key(df: pd.DataFrame, site_col: Optional[str], peptide_col: Optional[str] = None) -> pd.DataFrame:
@@ -1506,9 +1775,7 @@ def create_side_by_side_waterfall_html_table_export(
     fig, ax = plt.subplots(figsize=(8, 7))
 
     color_map = {
-        "Up regulated": "#d62728",
-        "Down regulated": "#1f77b4",
-        "Non Significant": "#cccccc",
+        **gpi_status_colors(),
     }
 
     for status, sub in wfl.groupby("Status"):
@@ -1538,7 +1805,7 @@ def create_side_by_side_waterfall_html_table_export(
                 x1,
                 y0,
                 str(int(row["Point_ID"])),
-                fontsize=8,
+                fontsize=figure_style.WATERFALL_POINT_ID,
                 ha="left",
                 va="center",
                 fontweight="bold",
@@ -1554,11 +1821,10 @@ def create_side_by_side_waterfall_html_table_export(
     )
     ax.set_xlabel("Glycopeptide Rank")
     ax.set_ylabel("log2 Fold-Change")
-    ax.grid(False)
-    ax.spines["top"].set_visible(True)
-    ax.spines["right"].set_visible(True)
-    ax.spines["left"].set_linewidth(1.2)
-    ax.spines["bottom"].set_linewidth(1.2)
+    # Axis lines only. This plot used to turn the top and right spines on, so
+    # it sat in a full box while the glyco waterfall did not.
+    figure_style.clean_spines(ax)
+    figure_style.style_axes(ax)
     ax.legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.02, 1.0))
 
     plot_png = BytesIO()
@@ -1739,6 +2005,143 @@ def create_side_by_side_waterfall_html_table_export(
 # -----------------------------------------------------------------------------
 # Glycoprotein-first interpretation helpers
 # -----------------------------------------------------------------------------
+GPI_TARGET_VIEWS = [
+    "Glycopeptide evidence",
+    "Protein vs glycopeptide",
+    "Abundance by site",
+    "Protein-normalized ratios",
+    "Integrated summary",
+    "Site-glycan matrix",
+    "Raw tables",
+]
+
+
+def build_protein_vs_glycopeptide_figure(
+    merged_gene: pd.DataFrame,
+    glyco_df: pd.DataFrame,
+    g_lfc_col: str,
+    g_metric_col: str,
+    highlight_genes=None,
+    label_n: int = 12,
+    label_by: str = "divergence",
+    glyco_alpha: float = 0.05,
+    x_limits=None,
+):
+    """
+    Every glycopeptide against the fold change of the protein it came from.
+
+    One dot per glycopeptide. Its height is that glycopeptide's own log2 fold
+    change; its left-right position is the fold change of its parent protein.
+    So each protein is a vertical column of dots, and the column says how much
+    its glycopeptides disagree with it.
+
+    A column sitting well above or below the zero line while its protein is at
+    zero is glycosylation changing without the protein changing, which is the
+    whole point of the comparison. A column that tracks the diagonal is a
+    protein change that the glycopeptides merely follow.
+
+    Returns (figure, table) or (None, empty) when nothing can be plotted.
+    """
+    if merged_gene.empty or glyco_df.empty or "GeneKey" not in glyco_df.columns:
+        return None, pd.DataFrame()
+
+    protein_fc = (
+        merged_gene.dropna(subset=["log2FC_prot"])
+        .drop_duplicates(subset=["Gene"])
+        .set_index("Gene")
+    )
+    if protein_fc.empty:
+        return None, pd.DataFrame()
+
+    points = glyco_df[glyco_df["GeneKey"].isin(protein_fc.index)].copy()
+    points["Glyco_log2FC"] = safe_numeric(points[g_lfc_col])
+    points["Metric"] = (safe_numeric(points[g_metric_col])
+                        if g_metric_col in points.columns else np.nan)
+    points["Protein_log2FC"] = points["GeneKey"].map(protein_fc["log2FC_prot"])
+    points["Gene"] = points["GeneKey"].map(
+        protein_fc["DisplayGeneName"]
+        if "DisplayGeneName" in protein_fc.columns else protein_fc.index.to_series()
+    ).fillna(points["GeneKey"])
+    points = points.dropna(subset=["Glyco_log2FC", "Protein_log2FC"])
+    if points.empty:
+        return None, pd.DataFrame()
+
+    fig, ax = plt.subplots(figsize=(12.0, 7.5))
+    figure_style.clean_spines(ax)
+    ax.axhline(0, color="#777777", ls="--", lw=1.1)
+    ax.axvline(0, color="#777777", ls="--", lw=1.1)
+
+    ax.scatter(points["Protein_log2FC"], points["Glyco_log2FC"],
+               s=22, color="#1a1a1a", alpha=0.75, edgecolors="none", zorder=2)
+
+    # Which genes get named. Divergence is the default because a column far
+    # from the diagonal is what the plot is for; the other two are there for
+    # when the question is about the strongest evidence or the widest spread.
+    summary = (
+        points.groupby("Gene")
+        .agg(Protein_log2FC=("Protein_log2FC", "first"),
+             Glyco_median=("Glyco_log2FC", "median"),
+             Glyco_max=("Glyco_log2FC", "max"),
+             Glyco_min=("Glyco_log2FC", "min"),
+             Glycopeptides=("Glyco_log2FC", "size"),
+             Best_metric=("Metric", "min"))
+        .reset_index()
+    )
+    summary["Divergence"] = (summary["Glyco_median"] - summary["Protein_log2FC"]).abs()
+    summary["Spread"] = summary["Glyco_max"] - summary["Glyco_min"]
+
+    if highlight_genes:
+        wanted = {str(g) for g in highlight_genes}
+        chosen = summary[summary["Gene"].astype(str).isin(wanted)]
+    elif label_by == "evidence":
+        chosen = summary.sort_values("Best_metric", na_position="last").head(label_n)
+    elif label_by == "spread":
+        chosen = summary.sort_values("Spread", ascending=False).head(label_n)
+    else:
+        chosen = summary.sort_values("Divergence", ascending=False).head(label_n)
+
+    if not chosen.empty:
+        # Labels along the top on a dashed leader, as in the figure this plot
+        # was asked to reproduce. They are laid out left to right in x order
+        # and stacked in two rows so neighbouring names cannot touch.
+        chosen = chosen.sort_values("Protein_log2FC").reset_index(drop=True)
+        y_top = float(points["Glyco_log2FC"].max())
+        y_bottom = float(points["Glyco_log2FC"].min())
+        span = (y_top - y_bottom) or 1.0
+
+        for position, row in chosen.iterrows():
+            tier = position % 2
+            label_y = y_top + span * (0.10 + 0.09 * tier)
+            anchor_y = float(
+                points.loc[points["Gene"] == row["Gene"], "Glyco_log2FC"].max())
+            ax.plot([row["Protein_log2FC"], row["Protein_log2FC"]],
+                    [anchor_y + span * 0.02, label_y - span * 0.025],
+                    color="#d62728", ls="--", lw=1.0, zorder=1)
+            ax.text(row["Protein_log2FC"], label_y, str(row["Gene"]),
+                    ha="center", va="bottom", rotation=0,
+                    fontsize=figure_style.ANNOTATION,
+                    fontweight=figure_style.LABEL_WEIGHT, color="black")
+
+        ax.set_ylim(y_bottom - span * 0.08, y_top + span * 0.30)
+
+    if x_limits:
+        ax.set_xlim(*x_limits)
+
+    ax.set_xlabel("log$_2$ fold-change protein", fontsize=figure_style.AXIS_LABEL,
+                  fontweight=figure_style.LABEL_WEIGHT)
+    ax.set_ylabel("log$_2$ fold-change glycopeptide",
+                  fontsize=figure_style.AXIS_LABEL,
+                  fontweight=figure_style.LABEL_WEIGHT)
+    ax.set_title("Protein levels vs glycopeptide levels",
+                 fontsize=figure_style.FIGURE_TITLE,
+                 fontweight=figure_style.LABEL_WEIGHT, pad=14)
+    figure_style.style_axes(ax)
+    fig.tight_layout()
+
+    table = summary.sort_values("Divergence", ascending=False)
+    return fig, table
+
+
 def detect_glycan_col(df: pd.DataFrame) -> Optional[str]:
     """Find a likely glycan composition/structure column."""
     candidates = [
@@ -2023,8 +2426,20 @@ def render_glycoproteome_first_summary(
                     )
                     .reset_index()
                     .sort_values(["significant_glycopeptides", "best_metric"], ascending=[False, True])
-                    .head(25)
                 )
+                support_max = int(len(support))
+                if support_max > 1:
+                    support_n = st.slider(
+                        "Proteins to show",
+                        min_value=1,
+                        max_value=min(support_max, 100),
+                        value=min(25, support_max),
+                        key="glyco_first_support_n",
+                        help=f"{support_max} proteins have at least one significant glycopeptide.",
+                    )
+                else:
+                    support_n = support_max
+                support = support.head(int(support_n))
                 fig_support = px.bar(
                     support.iloc[::-1],
                     x="significant_glycopeptides",
@@ -2035,8 +2450,13 @@ def render_glycoproteome_first_summary(
                     height=max(420, 20 * len(support)),
                 )
                 fig_support.update_layout(plot_bgcolor="white", paper_bgcolor="white")
-                st.plotly_chart(fig_support, width="stretch", config={"displaylogo": False})
-                add_plotly_download_buttons(fig_support, "glycoproteome_first_top_supported_proteins")
+                show_plot(
+                    fig_support, "glycoproteome_first_top_supported_proteins",
+                    static_builder=lambda: figure_style.static_bar(
+                        support.iloc[::-1], "GeneKey", "significant_glycopeptides",
+                        horizontal=True, xlabel="Significant glycopeptides",
+                        ylabel="Protein/gene ID"),
+                )
                 add_dataframe_download_buttons(support, "glycoproteome_first_top_supported_proteins", key_suffix="glyco_first_support")
 
     with right:
@@ -2063,7 +2483,15 @@ def render_glycoproteome_first_summary(
                     pep_short = plot_df[g_peptide_col].fillna("").astype(str).str.replace(r"\s+", "", regex=True).str.slice(0, 34)
                     plot_df["SiteDisplay"] = plot_df["SiteDisplay"] + " | " + pep_short
 
-                plot_df["GlycanDisplay"] = plot_df[glycan_col].fillna("Unknown glycan annotation").astype(str)
+                # Named residues rather than a bare run of counts: "2 2 0 0"
+                # says nothing unless you already know what each position is.
+                plot_df["GlycanDisplay"] = (
+                    plot_df[glycan_col]
+                    .apply(lambda v: format_glycan_label(v, keep_code=False))
+                    .replace("", np.nan)
+                    .fillna("Unknown glycan annotation")
+                    .astype(str)
+                )
                 plot_df["Significance"] = np.where(plot_df["Glyco_Significant"], "Significant", "Not significant")
                 plot_df["GlycoformKey"] = plot_df["SiteDisplay"] + " | " + plot_df["GlycanDisplay"]
 
@@ -2142,8 +2570,29 @@ def render_glycoproteome_first_summary(
                         xaxis_tickangle=45,
                         margin=dict(l=10, r=10, t=40, b=120),
                     )
-                    st.plotly_chart(fig_glycoform, width="stretch", config={"displaylogo": False})
-                    add_plotly_download_buttons(fig_glycoform, "glycosite_centric_glycoform_map")
+                    show_plot(
+                        fig_glycoform, "glycosite_centric_glycoform_map",
+                        # The colour here is a fold change, so it gets a
+                        # colour bar. Drawn as categories it produced one key
+                        # entry per point and the key swallowed the figure.
+                        static_builder=lambda: figure_style.static_scatter(
+                            # Sorted so the glycans run in a sensible order
+                            # along the bottom instead of the order the rows
+                            # happen to arrive in.
+                            plot_df_view.sort_values(["SiteDisplay", "GlycanDisplay"]),
+                            "GlycanDisplay", "SiteDisplay",
+                            color=color_col, size="neg_log10_metric",
+                            xlabel="Glycan annotation / reported composition",
+                            ylabel="Protein | glycosite | peptide",
+                            legend_title=color_label,
+                            cmap=gpi_colors()["scale"],
+                            rotate_xticks=45,
+                            tick_size=7 if plot_df_view["SiteDisplay"].nunique() > 25 else 9,
+                            size_range=(12, 110),
+                            figsize=(
+                                max(9.0, 0.34 * plot_df_view["GlycanDisplay"].nunique() + 5.0),
+                                max(5.0, 0.26 * plot_df_view["SiteDisplay"].nunique() + 2.5))),
+                    )
 
                     export_cols = [
                         c for c in [
@@ -2250,7 +2699,8 @@ def render_protein_matching_qc(glyco_df: pd.DataFrame, prot_df: pd.DataFrame, me
             ax.set_ylabel("Protein/gene IDs")
             ax.set_title("GPI input overlap", pad=12)
             plt.setp(ax.get_xticklabels(), rotation=25, ha="right")
-            ax.grid(False)
+            figure_style.clean_spines(ax)
+            figure_style.style_axes(ax)
             plt.tight_layout()
             show_figure(fig)
             add_plot_download_buttons(fig, "gpi_input_overlap_qc")
@@ -2338,8 +2788,12 @@ def render_protein_normalized_integration_overview(
                 height=max(450, 24 * len(counts)),
             )
             fig_counts.update_layout(plot_bgcolor="white", paper_bgcolor="white")
-            st.plotly_chart(fig_counts, width="stretch", config={"displaylogo": False})
-            add_plotly_download_buttons(fig_counts, "gpi_biological_interpretation_distribution")
+            show_plot(
+                fig_counts, "gpi_biological_interpretation_distribution",
+                static_builder=lambda: figure_style.static_bar(
+                    counts, "Biological_Interpretation", "Count",
+                    horizontal=True, xlabel="Count", ylabel="Interpretation"),
+            )
 
     with right:
         with st.container(border=True):
@@ -2372,8 +2826,20 @@ def render_protein_normalized_integration_overview(
                 fig_sc.add_hline(y=glyco_lfc_thr, line_dash="dot", line_color="#444")
                 fig_sc.add_hline(y=-glyco_lfc_thr, line_dash="dot", line_color="#444")
                 fig_sc.update_layout(plot_bgcolor="white", paper_bgcolor="white", margin=dict(t=25, b=20, l=10, r=10))
-                st.plotly_chart(fig_sc, width="stretch", config={"displaylogo": False})
-                add_plotly_download_buttons(fig_sc, "gpi_protein_normalized_scatter")
+                show_plot(
+                    fig_sc, "gpi_protein_normalized_scatter",
+                    static_builder=lambda: figure_style.static_scatter(
+                        df_scatter, "log2FC_prot", "log2FC_glyco",
+                        color="Biological_Interpretation",
+                        size=("glyco_peptide_count"
+                              if "glyco_peptide_count" in df_scatter.columns else None),
+                        color_map=figure_style.categorical_colors(
+                            df_scatter["Biological_Interpretation"]),
+                        xlabel="Total protein log2FC", ylabel="Glyco log2FC",
+                        legend_title="Biological interpretation",
+                        hlines=(0, glyco_lfc_thr, -glyco_lfc_thr),
+                        vlines=(0, prot_lfc_thr, -prot_lfc_thr)),
+                )
 
                 cor_df = df_scatter[["log2FC_prot", "log2FC_glyco"]].dropna()
                 if cor_df.shape[0] > 2:
@@ -2403,8 +2869,16 @@ def render_protein_normalized_integration_overview(
             )
             fig_delta.add_vline(x=0, line_dash="dash", line_color="black")
             fig_delta.update_layout(plot_bgcolor="white", paper_bgcolor="white")
-            st.plotly_chart(fig_delta, width="stretch", config={"displaylogo": False})
-            add_plotly_download_buttons(fig_delta, "gpi_protein_normalized_delta_ranking")
+            show_plot(
+                fig_delta, "gpi_protein_normalized_delta_ranking",
+                static_builder=lambda: figure_style.static_bar(
+                    rank.iloc[::-1], "Gene", "Protein_Normalized_Delta_log2FC",
+                    horizontal=True,
+                    color_map=figure_style.categorical_colors(
+                        rank["Biological_Interpretation"]) if "Biological_Interpretation" in rank.columns else None,
+                    xlabel="Glyco log2FC - total protein log2FC",
+                    ylabel="Protein/gene ID"),
+            )
 
     with st.container(border=True):
         st.markdown("#### Integrated interpretation table")
@@ -2564,8 +3038,40 @@ def render_differential_input_qc(
             fig.add_vline(x=glyco_lfc_thr, line_dash="dot", line_color="gray")
             fig.add_vline(x=-glyco_lfc_thr, line_dash="dot", line_color="gray")
             fig.update_layout(plot_bgcolor="white", paper_bgcolor="white")
-            st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
-            add_plotly_download_buttons(fig, "gpi_input_log2fc_distribution")
+            show_plot(
+                fig, "gpi_input_log2fc_distribution",
+                static_builder=lambda: figure_style.static_histogram(
+                    plot_df, "log2FC", group="Dataset", bins=80,
+                    color_map=figure_style.categorical_colors(plot_df["Dataset"]),
+                    xlabel="log2 fold-change", legend_title="Dataset",
+                    vlines=(0, glyco_lfc_thr, -glyco_lfc_thr)),
+            )
+
+
+def _logic_fingerprint(*functions) -> str:
+    """
+    A short hash of the source of the functions a cached result depends on.
+
+    Streamlit keys a cached result on the decorated function's own source and
+    on its arguments, and on nothing else. A fix inside a helper it calls
+    therefore leaves the old result in place: that is how sites kept coming
+    through as "226;226" after the collapsing was written. Passing this
+    fingerprint as an argument means editing any of those helpers changes the
+    key, and the table is rebuilt.
+    """
+    import hashlib
+    import inspect
+
+    source = []
+    for function in functions:
+        try:
+            source.append(inspect.getsource(function))
+        except (OSError, TypeError):
+            source.append(getattr(function, "__name__", "?"))
+    return hashlib.sha1("".join(source).encode("utf-8")).hexdigest()[:12]
+
+
+SUMMARY_LOGIC_FINGERPRINT = ""  # filled in below, once the helpers exist
 
 
 @st.cache_data(show_spinner=False)
@@ -2588,7 +3094,11 @@ def build_summary_tables(
     protein_col: Optional[str],
     glycosite_col: Optional[str] = None,
     delta_thr: float = 0.5,
+    logic_fingerprint: str = "",
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    # logic_fingerprint is not read. It is here so that editing one of the
+    # helpers below changes this function's cache key and the table is
+    # rebuilt; see _logic_fingerprint.
     glyco_df = standardize_gene(glyco_df, g_gene_col)
     glyco_df = add_glycosite_key(glyco_df, glycosite_col, peptide_col)
     prot_df = standardize_gene(prot_df, p_gene_col)
@@ -2667,6 +3177,8 @@ def generate_standard_figures(
     ax1.set_xlabel("")
     ax1.set_ylabel("Protein/gene IDs")
     plt.setp(ax1.get_xticklabels(), rotation=35, ha="right")
+    figure_style.clean_spines(ax1)
+    figure_style.style_axes(ax1)
     plt.tight_layout()
     figs["01_concordance_distribution"] = fig1
     caps["01_concordance_distribution"] = "Protein/gene IDs split into concordant, discordant, glycosylation-specific, and protein-specific classes."
@@ -2696,7 +3208,9 @@ def generate_standard_figures(
         ax2.set_xlabel("Protein log2FC")
         ax2.set_ylabel("Glyco log2FC")
         ax2.set_title("Global Glyco vs Protein Fold-Change Concordance", pad=12)
-        ax2.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=8)
+        ax2.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=figure_style.LEGEND)
+        figure_style.clean_spines(ax2)
+        figure_style.style_axes(ax2)
         plt.tight_layout()
         figs["02_global_concordance_scatter"] = fig2
         caps["02_global_concordance_scatter"] = "Bubble size reflects glycopeptide support; dotted lines mark log2FC thresholds."
@@ -2716,7 +3230,9 @@ def generate_standard_figures(
         ax3.set_yticklabels(disc["Gene"])
         ax3.set_xlabel("log2FC")
         ax3.set_title("Top Discordant Protein/gene IDs", pad=12)
-        ax3.legend()
+        ax3.legend(frameon=False, fontsize=figure_style.LEGEND)
+        figure_style.clean_spines(ax3)
+        figure_style.style_axes(ax3)
         plt.tight_layout()
         figs["03_top_discordant_genes"] = fig3
         caps["03_top_discordant_genes"] = "Protein/gene IDs with the largest glyco-versus-protein fold-change disagreement."
@@ -2884,7 +3400,7 @@ def render_glycopeptide_volcano(
         x=g_lfc_col,
         y="neg_log10_metric",
         color="VolcanoStatus",
-        color_discrete_map={"Up regulated": "#d62728", "Down regulated": "#1f77b4", "Not significant": "#cccccc"},
+        color_discrete_map=gpi_status_colors(),
         hover_data=hover_cols,
         labels={g_lfc_col: "log2 Fold-Change", "neg_log10_metric": f"-log10({metric_col})"},
         height=620,
@@ -2894,8 +3410,16 @@ def render_glycopeptide_volcano(
     fig_vol.add_vline(x=-lfc_thr, line_dash="dash", line_color="gray")
     fig_vol.add_hline(y=-np.log10(alpha), line_dash="dash", line_color="gray")
     fig_vol.update_layout(plot_bgcolor="white", paper_bgcolor="white", margin=dict(t=35, l=45, r=40, b=55))
-    st.plotly_chart(fig_vol, width="stretch", config={"displaylogo": False})
-    add_plotly_download_buttons(fig_vol, "glycopeptide_volcano_interactive")
+    show_plot(
+        fig_vol, "glycopeptide_volcano_interactive",
+        static_builder=lambda: figure_style.static_scatter(
+            vdf, g_lfc_col, "neg_log10_metric", color="VolcanoStatus",
+            color_map=gpi_status_colors(),
+            xlabel="log2 Fold-Change", ylabel=f"-log10({metric_col})",
+            legend_title="Status",
+            vlines=(0, lfc_thr, -lfc_thr),
+            hlines=(-np.log10(alpha),)),
+    )
     show_cols = [c for c in [g_gene_col, g_peptide_col, "Glycosite", g_lfc_col, metric_col, "VolcanoStatus"] if c and c in vdf.columns]
     st.dataframe(vdf.sort_values(metric_col).head(100)[show_cols], width="stretch", hide_index=True)
     add_dataframe_download_buttons(vdf[show_cols], "glycopeptide_volcano_table", key_suffix="glycopeptide_volcano")
@@ -2971,8 +3495,20 @@ def render_evidence_score_landscape(merged_gene: pd.DataFrame):
     )
     fig.update_layout(plot_bgcolor="white", paper_bgcolor="white")
     fig.add_vline(x=1.0, line_dash="dash", line_color="gray")
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
-    add_plotly_download_buttons(fig, "gpi_evidence_score_landscape")
+    show_plot(
+        fig, "gpi_evidence_score_landscape",
+        static_builder=lambda: figure_style.static_scatter(
+            plot_df, "Abs_Delta_log2FC", "Evidence_Score",
+            color="Evidence_Tier" if "Evidence_Tier" in plot_df.columns else None,
+            size=("glyco_significant_peptides"
+                  if "glyco_significant_peptides" in plot_df.columns else None),
+            color_map=(figure_style.categorical_colors(plot_df["Evidence_Tier"])
+                       if "Evidence_Tier" in plot_df.columns else None),
+            xlabel="Absolute glyco minus protein log2FC",
+            ylabel="Evidence score", legend_title="Evidence tier",
+            title="Candidate prioritization: effect size vs evidence support",
+            vlines=(1.0,)),
+    )
 
     top_tbl = plot_df.sort_values("Evidence_Score", ascending=False).head(50)
     show_cols = [c for c in [
@@ -3063,8 +3599,19 @@ def render_protein_normalized_glycopeptide_volcano(
     if glyco_alpha > 0:
         fig.add_hline(y=-np.log10(glyco_alpha), line_dash="dot", line_color="gray")
     fig.update_layout(plot_bgcolor="white", paper_bgcolor="white")
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
-    add_plotly_download_buttons(fig, "protein_normalized_glycopeptide_volcano")
+    show_plot(
+        fig, "protein_normalized_glycopeptide_volcano",
+        static_builder=lambda: figure_style.static_scatter(
+            plot_df, "Glyco_minus_Protein_log2FC", "neg_log10_metric",
+            color="Protein_Normalized_Class",
+            color_map=figure_style.categorical_colors(
+                plot_df["Protein_Normalized_Class"]),
+            xlabel="Glycopeptide log2FC minus total-protein log2FC",
+            ylabel=f"-log10({g_metric_col})", legend_title="Class",
+            title="Protein-normalized glycopeptide evidence",
+            vlines=(0, delta_thr, -delta_thr),
+            hlines=((-np.log10(glyco_alpha),) if glyco_alpha > 0 else ())),
+    )
 
     help_popover(
         "This view is often more useful than a standard volcano because each glycopeptide is adjusted by matched total-protein log2FC. "
@@ -3134,8 +3681,15 @@ def render_global_glycan_composition_summary(
         title="Dominant glycan compositions among glycopeptide calls",
     )
     fig.update_layout(yaxis={"categoryorder": "total ascending"}, plot_bgcolor="white", paper_bgcolor="white")
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
-    add_plotly_download_buttons(fig, "glycan_composition_summary")
+    show_plot(
+        fig, "glycan_composition_summary",
+        static_builder=lambda: figure_style.static_bar(
+            counts.groupby("Glycan_Label", as_index=False)["Glycopeptide_Count"].sum()
+                  .sort_values("Glycopeptide_Count"),
+            "Glycan_Label", "Glycopeptide_Count", horizontal=True,
+            xlabel="Glycopeptide count", ylabel="Glycan composition",
+            title="Dominant glycan compositions among glycopeptide calls"),
+    )
 
     summary = (
         use_df.groupby("Glycan_Label")
@@ -3230,6 +3784,7 @@ def render_targeted_site_glycan_matrix(
     ax.set_xlabel("Glycan composition")
     ax.set_ylabel("Glycosite")
     plt.setp(ax.get_xticklabels(), rotation=45, ha="right")
+    figure_style.style_axes(ax, ticks_outward=False)
     plt.tight_layout()
     show_figure(fig)
     add_plot_download_buttons(fig, f"{chosen_gene}_site_glycan_matrix")
@@ -3816,7 +4371,12 @@ def _confirm_sample_columns(df, detected, what, key):
 
 
 # Colour separates the groups being compared; the track is named on the axis.
-_GROUP_COLORS = ["#9FC8EC", "#EFA07E"]
+# The glyco box plots' own pair, so a GPI box plot and a glyco box plot show
+# the same group in the same colour.
+def _group_colors() -> list:
+    """The two group colours, as picked under Groups & plot colours."""
+    chosen = gpi_colors()
+    return [chosen["group1"], chosen["group2"]]
 
 
 def prepare_peptide_aggregate(glyco_df, g_int_cols, g_peptide_col):
@@ -3924,6 +4484,7 @@ def render_site_abundance_boxplots(glyco_sub, prot_sub, g_int_cols, p_int_cols,
 
     chosen_site = sites[0] if len(sites) == 1 else st.selectbox(
         "Glycosylation site", sites, key=f"gpi_site_box_{gene_label}",
+        format_func=format_site_label,
         help="Each site is drawn on its own. The parent protein is the same for "
              "every site of this protein and is repeated as the reference.",
     )
@@ -3982,12 +4543,34 @@ def render_site_abundance_boxplots(glyco_sub, prot_sub, g_int_cols, p_int_cols,
         st.info("No usable abundances for this site.")
         return
 
-    control = [c for c in (ss.get("gpi_norm_control") or []) if c in g_int_cols]
-    test = [c for c in (ss.get("gpi_norm_test") or []) if c in g_int_cols]
-    if len(control) >= 2 and len(test) >= 2:
-        groups = [("Control", control), ("Test", test)]
+    # ---------------------------------------------------------------------
+    # Control and test, asked for here
+    #
+    # This plot used to read the two groups out of the normalization step and
+    # silently drop to a single "All samples" box per track when that step had
+    # not been opened. So the same plot showed Control and Test boxes or did
+    # not, depending on where you had been earlier, with nothing on screen to
+    # say why. The groups are asked for here, pre-filled from the
+    # normalization step when it has them.
+    # ---------------------------------------------------------------------
+    # The groups come from the one place they are set, at the top of the app.
+    defined = gpi_groups(g_int_cols)
+    control = [c for c in defined["first"] if c in g_int_cols]
+    test = [c for c in defined["second"] if c in g_int_cols]
+    labels = defined["labels"]
+
+    if control and test:
+        groups = [(labels[0], control), (labels[1], test)]
+        st.caption(
+            f"{labels[0]}: {len(control)} channels \u00b7 {labels[1]}: {len(test)} channels. "
+            "Change them under **Groups & plot colours** at the top."
+        )
     else:
         groups = [("All samples", list(g_int_cols))]
+        st.caption(
+            "Set both groups under **Groups & plot colours** at the top to split "
+            "the boxes."
+        )
 
     order = [t for t in ("Parent protein", "Unglycosylated peptide", "Glycopeptides at site")
              if t in tracks]
@@ -4049,7 +4632,7 @@ def build_site_boxplot_figure(tracks, order, groups, as_percent, title):
                 continue
             positions.append(base + group_index * group_span)
             data.append(series)
-            colors.append(_GROUP_COLORS[group_index % len(_GROUP_COLORS)])
+            colors.append(_group_colors()[group_index % 2])
         ticks.append(base + (len(groups) - 1) * group_span / 2)
         tick_labels.append(track)
 
@@ -4074,26 +4657,24 @@ def build_site_boxplot_figure(tracks, order, groups, as_percent, title):
 
     if len(groups) > 1:
         from matplotlib.patches import Patch
-        ax.legend(handles=[Patch(facecolor=_GROUP_COLORS[i % len(_GROUP_COLORS)],
+        ax.legend(handles=[Patch(facecolor=_group_colors()[i % 2],
                                  edgecolor="#555555", label=name)
                            for i, (name, _) in enumerate(groups)],
-                  frameon=False, fontsize=9, loc="upper left",
+                  frameon=False, fontsize=figure_style.LEGEND, loc="upper left",
                   bbox_to_anchor=(1.01, 1.0))
 
     ax.set_xticks(ticks)
-    ax.set_xticklabels(tick_labels, fontsize=9)
+    ax.set_xticklabels(tick_labels, fontsize=figure_style.AXIS_LABEL,
+                       fontweight=figure_style.LABEL_WEIGHT)
     ax.set_xlim(-group_span, (len(order) - 1) * track_span + len(groups) * group_span)
     ax.set_ylabel("Relative abundance (%)" if as_percent else "Abundance")
     if as_percent:
         ax.set_ylim(0, 115)
-    ax.set_title(title, fontsize=11)
-    ax.spines[["top", "right"]].set_visible(False)
-    # The app-wide seaborn whitegrid style draws both axes. A vertical line
-    # between two boxes of the same track reads as a divider that is not there,
-    # so the x grid is turned off for this figure only.
-    ax.grid(False)
-    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
-    ax.set_axisbelow(True)
+    ax.set_title(title, fontsize=figure_style.PANEL_TITLE)
+    # Axis lines only, as the glyco box plots have them. The faint horizontal
+    # rules that used to be drawn here are gone with the rest of the grid.
+    figure_style.clean_spines(ax)
+    figure_style.style_axes(ax)
     plt.tight_layout()
     return fig
 
@@ -4221,25 +4802,23 @@ def _render_normalized_statistics(glyco_df, prot_df, g_int_cols, p_int_cols,
 
         glyco_channels = list(pairs.keys())
 
-        col_a, col_b = st.columns(2)
-        with col_a:
-            control = st.multiselect(
-                "Control channels", glyco_channels,
-                default=glyco_channels[: len(glyco_channels) // 2],
-                key="gpi_norm_control",
-                help="The same samples as in the protein file. Dividing happens within "
-                     "each sample, so the channels must line up.",
-            )
-        with col_b:
-            test = st.multiselect(
-                "Test channels", [c for c in glyco_channels if c not in control],
-                default=[c for c in glyco_channels[len(glyco_channels) // 2:]],
-                key="gpi_norm_test",
-            )
+        # The same groups the rest of the app uses. This step used to ask for
+        # them again here, so the two could disagree without anything saying so.
+        defined = gpi_groups(glyco_channels)
+        control = [c for c in defined["first"] if c in glyco_channels]
+        test = [c for c in defined["second"] if c in glyco_channels]
+        norm_labels = defined["labels"]
 
         if len(control) < 2 or len(test) < 2:
-            st.info("Pick at least two channels for each group.")
+            st.info(
+                "This needs at least two channels in each group. Set them under "
+                "**Groups & plot colours** at the top of the app."
+            )
             return
+        st.caption(
+            f"{norm_labels[0]}: {', '.join(control)}  \u00b7  "
+            f"{norm_labels[1]}: {', '.join(test)}"
+        )
 
         # The file itself is asked for once, at the top with the other two.
         peptides_aggregated, pep_pairs, peptide_problem = prepare_peptide_aggregate(
@@ -4443,6 +5022,17 @@ def render_gpi_navigation():
         col.button(("▾ " if ss.get(state_key) else "▸ ") + label, use_container_width=True,
                    key=f"gpi_nav_{state_key}", help=help_text, on_click=_toggle, args=(state_key,))
         col.caption(caption)
+
+
+# Computed here, after every helper it covers has been defined. Any edit to one
+# of them changes this string, which changes build_summary_tables' cache key.
+SUMMARY_LOGIC_FINGERPRINT = _logic_fingerprint(
+    _clean_site_value,
+    add_glycosite_key,
+    standardize_gene,
+    summarize_gene_level_glyco,
+    build_summary_tables,
+)
 
 
 def main():
@@ -4673,6 +5263,9 @@ def main():
         if use_q and ((g_q_col is None) or (p_q_col is None)):
             st.info("FDR was selected, but one table has no q-value column for this comparison, so its p-value is used.")
 
+    # Groups and colours, asked once for the whole app.
+    render_group_and_color_setup(g_int_cols)
+
     for name, gene_col, lfc_col in [("glycopeptide", g_gene_col, g_lfc_col), ("protein", p_gene_col, p_lfc_col)]:
         if gene_col is None:
             st.error(f"No gene column was found in the {name} table. Choose it under 'Input columns' above.")
@@ -4694,6 +5287,7 @@ def main():
             min_sig_peptides, min_glyco_consistency,
             g_peptide_col, p_protein_col, g_site_col,
             delta_thr,
+            logic_fingerprint=SUMMARY_LOGIC_FINGERPRINT,
         )
     ss["gpi_delta_thr"] = float(delta_thr)
 
@@ -4919,9 +5513,7 @@ def main():
                     y=g_lfc_col,
                     color="Status",
                     color_discrete_map={
-                        "Up regulated": "#d62728",
-                        "Down regulated": "#1f77b4",
-                        "Non Significant": "#cccccc",
+                        **gpi_status_colors(),
                     },
                     hover_data=[
                         "Point_ID",
@@ -5019,8 +5611,16 @@ def main():
                     margin=dict(t=50, l=45, r=150, b=55)
                 )
 
-                st.plotly_chart(fig_wfl, width="stretch", config={"displaylogo": False})
-                add_plotly_download_buttons(fig_wfl, "glycopeptide_waterfall_interactive")
+                show_plot(
+                    fig_wfl, "glycopeptide_waterfall_interactive",
+                    static_builder=lambda: figure_style.static_scatter(
+                        wfl, "Rank", g_lfc_col, color="Status",
+                        color_map=gpi_status_colors(),
+                        xlabel="Glycopeptide Rank", ylabel="log2 Fold-Change",
+                        legend_title="Status",
+                        hlines=(0, log2fc_thr, -log2fc_thr),
+                        figsize=(10.0, 7.0)),
+                )
 
             # -----------------------------
             # Formatted table + downloads
@@ -5155,13 +5755,31 @@ def main():
                             gc = gene_row['glyco_consistency'].iloc[0]
                             st.markdown(f"**Glyco consistency:** {gc:.2f}" if pd.notna(gc) else "**Glyco consistency:** NA")
 
+                    # ---------------------------------------------------------
+                    # One view at a time
+                    #
+                    # This used to be six tabs side by side, each holding a
+                    # plot and a table, so the page carried everything for the
+                    # chosen gene whether or not it was being looked at. The
+                    # glyco app's results step picks one plot from a list on
+                    # the left and draws that one on the right; this does the
+                    # same, and the choice sits under the gene it applies to.
+                    # ---------------------------------------------------------
+                    st.divider()
+                    st.markdown("**Select view**")
+                    target_view = st.radio(
+                        "Select view",
+                        GPI_TARGET_VIEWS,
+                        index=0,
+                        key="gpi_target_view",
+                        label_visibility="collapsed",
+                    )
+
         with filters_right:
             if gene_options:
-                tabs = st.tabs(["Glycopeptide Evidence", "Abundance by Site",
-                                "Protein-Normalized Ratios", "Integrated Summary",
-                                "Site-Glycan Matrix", "Raw Tables"])
+                with_view = target_view
 
-                with tabs[0]:
+                if with_view == "Glycopeptide evidence":
                     with st.container(border=True):
                         st.markdown("#### Glycopeptide-level evidence")
                         if glyco_sub.empty:
@@ -5193,6 +5811,90 @@ def main():
                                     key=f"targeted_x_axis_{chosen_gene}",
                                 )
                             plot_lfc_col = "Glyco_minus_Protein_log2FC" if x_axis_choice == "Glyco minus protein log2FC" else g_lfc_col
+
+                            # -------------------------------------------------
+                            # One row, one name
+                            #
+                            # The y axis used to carry the peptide sequence
+                            # alone. A protein's glycopeptides often share a
+                            # sequence and differ only in which site is
+                            # occupied or which glycan sits on it, so a dozen
+                            # rows came out with the same name and there was no
+                            # way to tell which was which. The site and the
+                            # glycan are already in this table; they just were
+                            # not being shown.
+                            # -------------------------------------------------
+                            _site_col = next(
+                                (c for c in ("Glycosite", "GlycositeKey") if c in pe.columns),
+                                None)
+                            _glycan_col = detect_glycan_col(pe)
+
+                            def _clip(text, limit):
+                                text = str(text).strip()
+                                return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+                            def _row_label(row):
+                                parts = [_clip(row[peptide_col], 30)]
+                                if _site_col and pd.notna(row.get(_site_col)):
+                                    site = format_site_label(row[_site_col])
+                                    if site and site != "UnknownSite":
+                                        parts.append(site)
+                                if _glycan_col and pd.notna(row.get(_glycan_col)):
+                                    glycan = format_glycan_label(row[_glycan_col],
+                                                                 keep_code=False)
+                                    if glycan:
+                                        parts.append(_clip(glycan, 26))
+                                return "  \u00b7  ".join(parts)
+
+                            pe["Row_Label"] = pe.apply(_row_label, axis=1)
+
+                            # Off by default: nothing is hidden unless asked for.
+                            collapse_sites = False
+                            if _site_col and pe[_site_col].nunique(dropna=True) < len(pe):
+                                collapse_sites = st.checkbox(
+                                    "Collapse to one row per site",
+                                    value=False,
+                                    key=f"targeted_collapse_{chosen_gene}",
+                                    help=("Keeps the glycopeptide with the strongest "
+                                          "evidence at each site and hides the rest. "
+                                          "The table below still has every row."),
+                                )
+                            if collapse_sites and _site_col:
+                                n_before = len(pe)
+                                pe = (
+                                    pe.sort_values(g_metric_col, na_position="last")
+                                      .drop_duplicates(subset=[_site_col], keep="first")
+                                )
+                                st.caption(
+                                    f"Showing {len(pe)} of {n_before} glycopeptides: "
+                                    "the strongest-evidence one at each site."
+                                )
+
+                            # A protein can carry hundreds of glycoforms, and
+                            # every one was drawn: the figure then ran to tens
+                            # of inches and nothing on it could be read. Capped,
+                            # keeping the largest moves, which is what the plot
+                            # is being looked at for.
+                            if len(pe) > 12:
+                                evidence_cap = st.slider(
+                                    "Glycopeptides to show",
+                                    min_value=5,
+                                    max_value=min(len(pe), 120),
+                                    value=min(30, len(pe)),
+                                    key=f"targeted_evidence_cap_{chosen_gene}",
+                                    help=f"{len(pe)} glycopeptides pass the current filter. "
+                                         "The ones furthest from no change are kept.",
+                                )
+                                if evidence_cap < len(pe):
+                                    kept = (pe.reindex(pe[plot_lfc_col].abs()
+                                            .sort_values(ascending=False).index)
+                                            .head(int(evidence_cap)))
+                                    st.caption(
+                                        f"Showing the {len(kept)} glycopeptides furthest "
+                                        f"from no change, of {len(pe)}."
+                                    )
+                                    pe = kept
+
                             pe = pe.sort_values(plot_lfc_col)
 
                             # -------------------------------------------------------------
@@ -5207,8 +5909,7 @@ def main():
                             pe.loc[pe["Significant"] & (pe[g_lfc_col] < 0), "Evidence_Class"] = "Significant glyco down"
 
                             evidence_colors = {
-                                "Significant glyco up": "#d62728",
-                                "Significant glyco down": "#1f77b4",
+                                **gpi_status_colors(),
                                 "Not significant": "#bdbdbd",
                             }
                             pe["Plot_Color"] = pe["Evidence_Class"].map(evidence_colors).fillna("#bdbdbd")
@@ -5275,19 +5976,26 @@ def main():
                                 return x if len(x) <= max_len else x[:max_len - 3] + "..."
 
                             ax_pep.set_yticks(y)
-                            ax_pep.set_yticklabels([_short_peptide_label(x) for x in pe[peptide_col].astype(str)], fontsize=8)
+                            # A dense list of peptide names down the y axis is
+                            # one of the cramped cases the shared conventions
+                            # leave alone, so this keeps its smaller size.
+                            ax_pep.set_yticklabels(
+                                [_short_peptide_label(x, max_len=68) for x in pe["Row_Label"]],
+                                fontsize=8, fontweight=figure_style.LABEL_WEIGHT)
                             ax_pep.set_xlabel("Glyco minus protein log2FC" if plot_lfc_col == "Glyco_minus_Protein_log2FC" else "Glycopeptide log2 fold-change", fontweight="bold")
-                            ax_pep.set_ylabel("Glycopeptide feature", fontweight="bold")
-                            ax_pep.set_title("Peptide-level glycosylation evidence", pad=12, fontweight="bold")
-                            ax_pep.grid(axis="x", linestyle="--", alpha=0.25)
-                            ax_pep.grid(axis="y", visible=False)
+                            ax_pep.set_ylabel("Peptide  \u00b7  site  \u00b7  glycan", fontweight="bold")
+                            ax_pep.set_title("Peptide-level glycosylation evidence", pad=12,
+                                             fontsize=figure_style.PANEL_TITLE, fontweight="bold")
+                            figure_style.clean_spines(ax_pep)
+                            figure_style.style_axes(ax_pep)
+                            # No grid: axis lines only, as everywhere else.
                             ax_pep.spines["top"].set_visible(False)
                             ax_pep.spines["right"].set_visible(False)
 
                             # Legend explaining colors, lines, and shaded region
                             legend_handles = [
-                                Line2D([0], [0], marker="o", color="white", label="Significant glyco up", markerfacecolor="#d62728", markeredgecolor="black", markersize=8),
-                                Line2D([0], [0], marker="o", color="white", label="Significant glyco down", markerfacecolor="#1f77b4", markeredgecolor="black", markersize=8),
+                                Line2D([0], [0], marker="o", color="white", label="Significant glyco up", markerfacecolor=gpi_colors()["up"], markeredgecolor="black", markersize=8),
+                                Line2D([0], [0], marker="o", color="white", label="Significant glyco down", markerfacecolor=gpi_colors()["down"], markeredgecolor="black", markersize=8),
                                 Line2D([0], [0], marker="o", color="white", label="Not significant", markerfacecolor="#bdbdbd", markeredgecolor="black", markersize=8),
                                 Line2D([0], [0], color="#1b9e77", lw=2.4, label="Gene-level glyco summary" + (f" ({gene_summary_val:+.2f})" if gene_summary_val is not None else "")),
                                 Line2D([0], [0], color="#984ea3", lw=2.0, ls="-.", label="Total protein log2FC" + (f" ({protein_lfc_for_gene:+.2f})" if pd.notna(protein_lfc_for_gene) else "")),
@@ -5301,8 +6009,8 @@ def main():
                                 loc="upper left",
                                 bbox_to_anchor=(1.02, 1.0),
                                 frameon=True,
-                                fontsize=8,
-                                title_fontsize=9,
+                                fontsize=figure_style.LEGEND,
+                                title_fontsize=figure_style.LEGEND,
                             )
 
                             # Add a compact evidence summary below the plot
@@ -5310,7 +6018,10 @@ def main():
                             n_sig_down = int(((pe["Evidence_Class"] == "Significant glyco down")).sum())
                             n_not_sig = int(((pe["Evidence_Class"] == "Not significant")).sum())
 
-                            plt.tight_layout()
+                            # The key is placed outside the axes, but a plain
+                            # tight_layout does not reserve room for anything
+                            # outside them, so it ended up over the plot.
+                            fig_pep.tight_layout(rect=[0, 0, 0.78, 1])
                             show_figure(fig_pep)
                             add_plot_download_buttons(fig_pep, f"{chosen_gene}_peptide_evidence")
                             st.caption(
@@ -5329,7 +6040,65 @@ def main():
                                 key_suffix=f"targeted_norm_{chosen_gene}",
                             )
 
-                with tabs[1]:
+                if with_view == "Protein vs glycopeptide":
+                    with st.container(border=True):
+                        st.markdown("#### Protein levels vs glycopeptide levels")
+                        st.caption(
+                            "Every glycopeptide in the dataset, not just this gene's. "
+                            "Each dot's height is that glycopeptide's own fold change and "
+                            "its left-right position is the fold change of the protein it "
+                            "came from, so one protein is one vertical column. A column "
+                            "well off the zero line while its protein sits at zero is "
+                            "glycosylation changing on its own."
+                        )
+
+                        pvg_cols = st.columns([0.34, 0.33, 0.33])
+                        with pvg_cols[0]:
+                            pvg_label_n = st.slider(
+                                "Proteins to label", 0, 40, 12, key="pvg_label_n")
+                        with pvg_cols[1]:
+                            pvg_label_by = st.selectbox(
+                                "Label the ones with the largest",
+                                ["divergence", "evidence", "spread"],
+                                format_func={
+                                    "divergence": "glyco-minus-protein gap",
+                                    "evidence": "strongest significance",
+                                    "spread": "spread between glycopeptides",
+                                }.get,
+                                key="pvg_label_by",
+                            )
+                        with pvg_cols[2]:
+                            pvg_focus = st.checkbox(
+                                "Label this gene instead",
+                                value=False,
+                                key="pvg_focus_gene",
+                                help="Names the selected protein on the plot rather than "
+                                     "the automatic pick.",
+                            )
+
+                        pvg_fig, pvg_table = build_protein_vs_glycopeptide_figure(
+                            merged_gene, glyco_df, g_lfc_col, g_metric_col,
+                            highlight_genes=[gene_name] if pvg_focus else None,
+                            label_n=int(pvg_label_n),
+                            label_by=pvg_label_by,
+                            glyco_alpha=glyco_alpha,
+                        )
+                        if pvg_fig is None:
+                            st.info(
+                                "This needs a protein fold change and at least one "
+                                "glycopeptide fold change for the same protein, and "
+                                "none were matched."
+                            )
+                        else:
+                            show_figure(pvg_fig)
+                            add_plot_download_buttons(pvg_fig, "protein_vs_glycopeptide")
+                            with st.expander("Per-protein summary", expanded=False):
+                                st.dataframe(pvg_table, width="stretch", hide_index=True)
+                                add_dataframe_download_buttons(
+                                    pvg_table, "protein_vs_glycopeptide_summary",
+                                    key_suffix="pvg_summary")
+
+                if with_view == "Abundance by site":
                     with st.container(border=True):
                         st.markdown("#### Abundance at one site, track by track")
                         st.caption(
@@ -5348,7 +6117,7 @@ def main():
                                       else (g_peptide_col or "Peptide")),
                         )
 
-                with tabs[2]:
+                if with_view == "Protein-normalized ratios":
                     with st.container(border=True):
                         st.markdown("#### Channel-wise scale-aware glyco-protein signal")
                         ratio_df = build_long_ratio_df(
@@ -5365,6 +6134,8 @@ def main():
                             ax_ratio.set_xlabel("TMT channel")
                             ax_ratio.set_title("Scale-aware relative glyco-protein signal by channel", pad=12)
                             plt.setp(ax_ratio.get_xticklabels(), rotation=45, ha="right")
+                            figure_style.clean_spines(ax_ratio)
+                            figure_style.style_axes(ax_ratio)
                             plt.tight_layout()
                             show_figure(fig_ratio)
                             add_plot_download_buttons(fig_ratio, f"{chosen_gene}_log2_ratio")
@@ -5381,7 +6152,7 @@ def main():
                                 "Sample-direction consistency near 1 means all samples agree on the direction."
                             )
 
-                with tabs[3]:
+                if with_view == "Integrated summary":
                     with st.container(border=True):
                         st.markdown("#### Protein/gene-level integration summary")
                         if gene_row.empty:
@@ -5403,13 +6174,13 @@ def main():
                             st.dataframe(summary_download_df, width="stretch")
                             add_dataframe_download_buttons(summary_download_df.reset_index().rename(columns={"index": "Field"}), f"{chosen_gene}_protein_gene_summary", key_suffix=f"summary_{chosen_gene}")
 
-                with tabs[4]:
+                if with_view == "Site-glycan matrix":
                     with st.container(border=True):
                         render_targeted_site_glycan_matrix(
                             glyco_sub, gene_row, chosen_gene, g_lfc_col, g_metric_col, glyco_alpha, glyco_lfc_thr
                         )
 
-                with tabs[5]:
+                if with_view == "Raw tables":
                     with st.container(border=True):
                         st.markdown("#### Raw evidence tables")
                         st.markdown("**Glycoproteome rows**")
@@ -5562,8 +6333,18 @@ def main():
                         fig_rc.add_vline(x=0, line_dash="dash", line_color="gray")
                         fig_rc.add_hline(y=0.5, line_dash="dot", line_color="gray")
                         fig_rc.update_layout(plot_bgcolor="white", paper_bgcolor="white")
-                        st.plotly_chart(fig_rc, width="stretch", config={"displaylogo": False})
-                        add_plotly_download_buttons(fig_rc, "ratio_consistency_dotplot")
+                        show_plot(
+                            fig_rc, "ratio_consistency_dotplot",
+                            static_builder=lambda: figure_style.static_scatter(
+                                plot_df, "mean_log2Ratio",
+                                "sample_direction_consistency",
+                                color="Status", size="n_samples",
+                                color_map=cmap,
+                                xlabel="Mean log2 glyco signal - log2 protein signal",
+                                ylabel="Per-sample direction consistency",
+                                legend_title="Status",
+                                vlines=(0,), hlines=(0.5,)),
+                        )
                         help_popover("This view flags genes where the average ratio hides sample disagreement. Values near 0.5 mean samples split between up and down.", label="How to read this plot")
                         st.dataframe(ratio_stats.sort_values(["sample_direction_consistency", "sd_log2Ratio"], ascending=[True, False]), width="stretch", hide_index=True)
                         add_dataframe_download_buttons(ratio_stats, "ratio_consistency_table", key_suffix="ratio_consistency")
@@ -5605,8 +6386,13 @@ def main():
                             top_plot = enrich_df.head(20).copy()
                             top_plot["neg_log10_p"] = -np.log10(top_plot["p_value"].clip(lower=1e-300))
                             fig_en = px.bar(top_plot.iloc[::-1], x="neg_log10_p", y="GeneSet", orientation="h", hover_data=["Overlap", "SetSizeInBackground", "Genes"], labels={"neg_log10_p": "-log10(p-value)", "GeneSet": "Gene set"}, height=max(420, 24 * len(top_plot)))
-                            st.plotly_chart(fig_en, width="stretch", config={"displaylogo": False})
-                            add_plotly_download_buttons(fig_en, "gpi_gene_set_enrichment")
+                            show_plot(
+                                fig_en, "gpi_gene_set_enrichment",
+                                static_builder=lambda: figure_style.static_bar(
+                                    top_plot.iloc[::-1], "GeneSet", "neg_log10_p",
+                                    horizontal=True,
+                                    xlabel="-log10(p-value)", ylabel="Gene set"),
+                            )
 
                 elif vis_choice == "Discordant Rank Plot":
                     disc = merged_gene.sort_values("Abs_Delta_log2FC", ascending=False).head(20).copy()
@@ -5624,7 +6410,9 @@ def main():
                         ax_d.set_yticklabels(disc["Gene"])
                         ax_d.set_xlabel("log2FC")
                         ax_d.set_title("Proteins ranked by glyco-protein divergence", pad=12)
-                        ax_d.legend()
+                        ax_d.legend(frameon=False, fontsize=figure_style.LEGEND)
+                        figure_style.clean_spines(ax_d)
+                        figure_style.style_axes(ax_d)
                         plt.tight_layout()
                         show_figure(fig_d)
                         add_plot_download_buttons(fig_d, "discordant_rank_plot")
