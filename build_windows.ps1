@@ -126,8 +126,8 @@ python -m PyInstaller `
     --hidden-import enrichment.ui `
     --hidden-import figure_utils `
     --hidden-import occupancy `
-    --hidden-import figure_style
---hidden-import example_data `
+    --hidden-import figure_style `
+    --hidden-import example_data `
     --collect-submodules gseapy --collect-data gseapy --collect-binaries gseapy --copy-metadata gseapy `
     --collect-submodules streamlit --collect-data streamlit --collect-binaries streamlit --copy-metadata streamlit `
     --collect-submodules plotly --collect-data plotly --collect-binaries plotly --copy-metadata plotly `
