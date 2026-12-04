@@ -66,6 +66,13 @@ def apply_global_style() -> None:
     import matplotlib as mpl
     import seaborn as sns
 
+    # Seaborn first. A seaborn style carries its own font list, Arial ahead of
+    # everything else, and applying one overwrites whatever was set before it.
+    # That is why the same figure came out in Helvetica in one app and Arial in
+    # another: not a choice anyone made, just which import ran last. Setting
+    # the style first and the fonts after means the fonts win.
+    sns.set_style("ticks", {"axes.grid": False})
+
     mpl.rcParams.update({
         "font.family": "sans-serif",
         "font.sans-serif": ["Helvetica", "Arial", "Nimbus Sans", "DejaVu Sans"],
@@ -74,11 +81,17 @@ def apply_global_style() -> None:
         "axes.labelweight": LABEL_WEIGHT,
         "axes.titleweight": LABEL_WEIGHT,
         "axes.grid": False,
+        # Subscripts are written as mathtext, as in "log$_2$FC". Left to
+        # itself matplotlib sets those few characters in Computer Modern, a
+        # serif face, so the 2 in log2FC came out in a different typeface from
+        # the rest of the label. These two keep mathtext in the same sans font
+        # at the same weight.
+        "mathtext.fontset": "dejavusans",
+        "mathtext.default": "regular",
         "svg.fonttype": "none",
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
     })
-    sns.set_style("ticks", {"axes.grid": False})
 
 
 def style_plotly(fig, *, show_grid: bool = False):
@@ -576,7 +589,7 @@ DENSITY_FIGSIZE = (8.5, 6)
 DENSITY_LEGEND_RECT = [0, 0, 0.85, 1]
 
 
-def finalize_density(fig, ax, title, xlabel="Log2 Abundance", ylabel="Density",
+def finalize_density(fig, ax, title, xlabel="Log$_2$ Abundance", ylabel="Density",
                      legend_title="Sample"):
     """A per-sample density plot on the glyco app's layout."""
     ax.set_title(title, fontsize=FIGURE_TITLE, fontweight=LABEL_WEIGHT, pad=15)

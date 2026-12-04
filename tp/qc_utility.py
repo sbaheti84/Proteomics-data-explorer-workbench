@@ -336,7 +336,7 @@ except Exception:
 # =============================================================================
 # Sample loading before / after normalization (same look as the glyco apps)
 # =============================================================================
-def loading_boxplot_figure(panels, samples, group_of=None, palette=None, ylabel="log2 abundance",
+def loading_boxplot_figure(panels, samples, group_of=None, palette=None, ylabel="log$_2$ abundance",
                            min_complete=30):
     """Stacked per-sample boxplots, one panel per processing stage.
 

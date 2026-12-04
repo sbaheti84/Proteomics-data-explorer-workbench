@@ -798,8 +798,8 @@ def create_abundance_density(df: pd.DataFrame, abundance_cols: list[str]):
         ax=ax
     )
     
-    ax.set_title("Log2 Abundance Density per Sample (measured values)", fontsize=14, fontweight='bold', pad=15)
-    ax.set_xlabel("Log2 Abundance", fontsize=12, fontweight='bold')
+    ax.set_title("Log$_2$ Abundance Density per Sample (measured values)", fontsize=14, fontweight='bold', pad=15)
+    ax.set_xlabel("Log$_2$ Abundance", fontsize=12, fontweight='bold')
     ax.set_ylabel("Density", fontsize=12, fontweight='bold')
     
     # Force physical tick marks to show on both axes
@@ -1390,7 +1390,7 @@ def missing_values_figure(df: pd.DataFrame, cols: list, fmt=None, group_of: "dic
     else:
         ax2.text(0.5, 0.5, "Too few glycoforms", ha="center", va="center", transform=ax2.transAxes, fontsize=8)
     ax2.set_title("Missing vs intensity", fontsize=9, loc="left")
-    ax2.set_xlabel("Quartile of mean log2 intensity", fontsize=8)
+    ax2.set_xlabel("Quartile of mean log$_2$ intensity", fontsize=8)
     ax2.set_ylabel("Missing (%)", fontsize=8)
     ax2.tick_params(axis="y", labelsize=7)
     for ax in (ax1, ax2):

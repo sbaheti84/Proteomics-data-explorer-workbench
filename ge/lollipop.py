@@ -428,7 +428,7 @@ def create_lollipop_static(df, gene: str, glycan_col: str = "Glycan",
     ax.set_xticks([site_map[s] for s in unique_sites])
     ax.set_xticklabels([f"N{int(s)}" for s in unique_sites], fontsize=9)
     ax.set_xlabel("Glycosylation site on the protein", fontsize=10)
-    ax.set_ylabel("Down            log2 fold change            Up", fontsize=10)
+    ax.set_ylabel("Down            log$_2$ fold change            Up", fontsize=10)
     ax.set_yticks([])
     ax.set_title(f"Glycosite lollipop: {gene}", fontsize=12)
     for spine in ("top", "right", "left", "bottom"):
@@ -436,7 +436,7 @@ def create_lollipop_static(df, gene: str, glycan_col: str = "Glycan",
 
     bar = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax,
                        fraction=0.025, pad=0.02)
-    bar.set_label(f"-log10({sig_col})", fontsize=9)
+    bar.set_label(f"-log$_{{10}}$({sig_col})", fontsize=9)
 
     if use_legend and len(unique_glycans) <= 15:
         ax.legend(handles=[

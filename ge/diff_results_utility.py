@@ -560,12 +560,17 @@ def compute_diffexp_limma_f(df: pd.DataFrame,
 LIMMA_T = "limma moderated t-test (log2 scale)"
 LIMMA_F = "limma moderated F-test (log2 scale)"
 CLASSIC_ANOVA = "One-way ANOVA (classical F-test)"
+# Named so an app can choose it as its default without repeating the string.
+STUDENT_T = "Student's t-test (Independent, Equal Variance)"
+WELCH_T = "Welch's t-test (Independent, Unequal Variance)"
 
-# limma is listed first, so it is the default choice.
+# The order here is the order the tests are offered in. It is shared by four
+# apps, so which one is preselected is each app's own choice rather than a
+# property of this list: see the "index=" on the selectbox in each launcher.
 PAIRWISE_TESTS = [
     LIMMA_T,
-    "Student's t-test (Independent, Equal Variance)",
-    "Welch's t-test (Independent, Unequal Variance)",
+    STUDENT_T,
+    WELCH_T,
     "Paired t-test (Matched Samples)",
     "Mann-Whitney U (Non-parametric Independent)",
     "Wilcoxon Signed-Rank (Non-parametric Paired)",

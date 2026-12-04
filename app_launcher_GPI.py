@@ -35,9 +35,10 @@ import tempfile
 from PIL import Image
 
 import urllib3
-from figure_utils import show_figure, close_figure  # draw a figure, then free it
+from figure_utils import show_figure, close_figure, plot_help  # draw, free, explain
 import occupancy  # glycopeptide abundance over a denominator from the same samples
 import figure_style  # the shared figure conventions, read out of the glyco app
+import example_data  # where the bundled example files live
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 try:
@@ -471,7 +472,7 @@ def add_plotly_download_buttons(fig, base_filename: str = "interactive_plot"):
 
 
 def show_plot(fig_plotly, base_filename: str, static_builder=None,
-              key: str = None, label: str = "Plot type"):
+              key: str = None, label: str = "Plot type", help: dict = None):
     """
     One interactive plot and its static twin, chosen the way the glyco app
     lets you choose between them.
@@ -508,12 +509,16 @@ def show_plot(fig_plotly, base_filename: str, static_builder=None,
         if fig_static is not None:
             show_figure(fig_static)
             add_plot_download_buttons(fig_static, base_filename)
+            if help:
+                plot_help(**help)
             return
         st.caption("Falling back to the interactive version.")
 
     figure_style.style_plotly(fig_plotly)
     st.plotly_chart(fig_plotly, width="stretch", config={"displaylogo": False})
     add_plotly_download_buttons(fig_plotly, base_filename)
+    if help:
+        plot_help(**help)
 
 
 @st.cache_data(show_spinner=False)
@@ -751,6 +756,8 @@ def _clean_site_value(value: object) -> str:
 
 
 GPI_DEFAULT_GROUP_LABELS = ("Control", "Test")
+
+GLYCAN_ALL_LABEL = "All glycans at this site (summed)"
 
 # One set of colours for the whole app, picked by the user. The glyco app lets
 # the colours be chosen on each plot; here the same three statuses appear on
@@ -1820,7 +1827,7 @@ def create_side_by_side_waterfall_html_table_export(
         f"Glycopeptide ({metric_col} < {sig_alpha}, |log2FC| > {log2fc_thr})"
     )
     ax.set_xlabel("Glycopeptide Rank")
-    ax.set_ylabel("log2 Fold-Change")
+    ax.set_ylabel("log$_2$ Fold-Change")
     # Axis lines only. This plot used to turn the top and right spines on, so
     # it sat in a full box while the glyco waterfall did not.
     figure_style.clean_spines(ax)
@@ -2452,6 +2459,23 @@ def render_glycoproteome_first_summary(
                 fig_support.update_layout(plot_bgcolor="white", paper_bgcolor="white")
                 show_plot(
                     fig_support, "glycoproteome_first_top_supported_proteins",
+                    help=dict(
+                        what_it_shows="Proteins ranked by how many of their glycopeptides "
+                                      "pass the significance and fold-change thresholds set above.",
+                        how_it_is_made=[
+                            "Every glycopeptide row is tested against the chosen "
+                            "significance column and the log2FC cutoff.",
+                            "The passing rows are counted per protein.",
+                            "Ties are broken by that protein's smallest significance value.",
+                        ],
+                        formula="significant_glycopeptides = count of rows where\n"
+                                "    metric <= alpha  AND  |log2FC| >= cutoff",
+                        read_it_as="A long bar is a protein where many glycopeptides moved, "
+                                   "not necessarily one where they moved far.",
+                        caveat="A protein with many identified glycopeptides has more chances "
+                               "to score here than one with two, so this is partly a measure "
+                               "of how well the protein was covered.",
+                    ),
                     static_builder=lambda: figure_style.static_bar(
                         support.iloc[::-1], "GeneKey", "significant_glycopeptides",
                         horizontal=True, xlabel="Significant glycopeptides",
@@ -2572,6 +2596,25 @@ def render_glycoproteome_first_summary(
                     )
                     show_plot(
                         fig_glycoform, "glycosite_centric_glycoform_map",
+                        help=dict(
+                            what_it_shows="Which glycans were seen on which site, with the "
+                                          "colour giving the size of the change and the dot "
+                                          "size giving how significant it was.",
+                            how_it_is_made=[
+                                "One row per protein, glycosite and peptide; one column per "
+                                "glycan composition.",
+                                "A dot exists only where that glycan was identified on that site.",
+                                "Colour is the log2 fold change, on a scale centred at zero.",
+                                "Dot size is -log10 of the significance value.",
+                            ],
+                            formula="colour = log2FC        (or glyco minus protein log2FC)\n"
+                                    "size   = -log10(metric)",
+                            read_it_as="A row with one strongly coloured dot among pale ones is "
+                                       "a site where a single glycoform changed. A row coloured "
+                                       "throughout is a site that changed whatever the glycan.",
+                            caveat="An empty cell means that glycan was not identified on that "
+                                   "site, which is not the same as it being absent.",
+                        ),
                         # The colour here is a fold change, so it gets a
                         # colour bar. Drawn as categories it produced one key
                         # entry per point and the key swallowed the figure.
@@ -2790,6 +2833,24 @@ def render_protein_normalized_integration_overview(
             fig_counts.update_layout(plot_bgcolor="white", paper_bgcolor="white")
             show_plot(
                 fig_counts, "gpi_biological_interpretation_distribution",
+                help=dict(
+                    what_it_shows="How many proteins fell into each interpretation class once "
+                                  "the glyco and protein results were compared.",
+                    how_it_is_made=[
+                        "Each protein's glyco result and protein result are each called "
+                        "significant or not, using their own thresholds.",
+                        "The two calls and their directions decide the class: protein-only, "
+                        "glycosylation-specific, glyco-enriched beyond protein, discordant, "
+                        "or not significant.",
+                    ],
+                    formula="glycosylation-specific : glyco significant AND protein not\n"
+                            "protein-only           : protein significant AND glyco not\n"
+                            "glyco-enriched         : both significant, same sign,\n"
+                            "                         |log2FC glyco| > |log2FC protein|\n"
+                            "discordant             : both significant, opposite signs",
+                    caveat="The classes depend entirely on the two thresholds. A protein just "
+                           "under one of them is called not significant with no hedging.",
+                ),
                 static_builder=lambda: figure_style.static_bar(
                     counts, "Biological_Interpretation", "Count",
                     horizontal=True, xlabel="Count", ylabel="Interpretation"),
@@ -2816,7 +2877,7 @@ def render_protein_normalized_integration_overview(
                     color="Biological_Interpretation",
                     size="glyco_peptide_count" if "glyco_peptide_count" in df_scatter.columns else None,
                     hover_data=hover_cols,
-                    labels={"log2FC_prot": "Total protein log2FC", "log2FC_glyco": "Glyco log2FC"},
+                    labels={"log2FC_prot": "Total protein log<sub>2</sub>FC", "log2FC_glyco": "Glyco log<sub>2</sub>FC"},
                     height=560,
                 )
                 fig_sc.add_vline(x=0, line_dash="dash", line_color="gray")
@@ -2828,6 +2889,25 @@ def render_protein_normalized_integration_overview(
                 fig_sc.update_layout(plot_bgcolor="white", paper_bgcolor="white", margin=dict(t=25, b=20, l=10, r=10))
                 show_plot(
                     fig_sc, "gpi_protein_normalized_scatter",
+                    help=dict(
+                        what_it_shows="Each protein's glyco fold change against its total "
+                                      "protein fold change, coloured by the class it was given.",
+                        how_it_is_made=[
+                            "One dot per protein, not per glycopeptide.",
+                            "The glyco value is that protein's summarised glyco fold change; "
+                            "the protein value comes from the total protein table.",
+                            "Dot size, where shown, is how many glycopeptides supported it.",
+                            "The dotted lines are the two fold-change cutoffs; the dashed "
+                            "lines are no change.",
+                        ],
+                        formula="x = log2FC(protein)\ny = log2FC(glyco)",
+                        read_it_as="Dots on the diagonal are proteins whose glycopeptides "
+                                   "track the protein. Dots high above the x axis with x near "
+                                   "zero are glycosylation changing on its own.",
+                        caveat="This is one dot per protein, so a protein whose glycoforms "
+                               "disagree is shown as their summary. Use the protein versus "
+                               "glycopeptide view to see them separately.",
+                    ),
                     static_builder=lambda: figure_style.static_scatter(
                         df_scatter, "log2FC_prot", "log2FC_glyco",
                         color="Biological_Interpretation",
@@ -2835,7 +2915,7 @@ def render_protein_normalized_integration_overview(
                               if "glyco_peptide_count" in df_scatter.columns else None),
                         color_map=figure_style.categorical_colors(
                             df_scatter["Biological_Interpretation"]),
-                        xlabel="Total protein log2FC", ylabel="Glyco log2FC",
+                        xlabel="Total protein log$_2$FC", ylabel="Glyco log$_2$FC",
                         legend_title="Biological interpretation",
                         hlines=(0, glyco_lfc_thr, -glyco_lfc_thr),
                         vlines=(0, prot_lfc_thr, -prot_lfc_thr)),
@@ -2864,19 +2944,34 @@ def render_protein_normalized_integration_overview(
                 color="Biological_Interpretation",
                 orientation="h",
                 hover_data=[c for c in ["DisplayGeneName", "log2FC_glyco", "log2FC_prot", "metric_glyco_best", "metric_prot_best"] if c in rank.columns],
-                labels={"Protein_Normalized_Delta_log2FC": "Glyco log2FC - total protein log2FC", "Gene": "Protein/gene ID"},
+                labels={"Protein_Normalized_Delta_log2FC": "Glyco log<sub>2</sub>FC - total protein log<sub>2</sub>FC", "Gene": "Protein/gene ID"},
                 height=max(500, 20 * len(rank)),
             )
             fig_delta.add_vline(x=0, line_dash="dash", line_color="black")
             fig_delta.update_layout(plot_bgcolor="white", paper_bgcolor="white")
             show_plot(
                 fig_delta, "gpi_protein_normalized_delta_ranking",
+                help=dict(
+                    what_it_shows="Proteins ranked by how far their glyco change sits from "
+                                  "their protein change.",
+                    how_it_is_made=[
+                        "The protein's fold change is subtracted from its glyco fold change.",
+                        "Both are log2 values, so the subtraction is a ratio of ratios.",
+                    ],
+                    formula="delta = log2FC(glyco) - log2FC(protein)\n"
+                            "      = log2( glyco ratio / protein ratio )",
+                    read_it_as="A bar to the right is glycosylation rising faster than the "
+                               "protein; to the left, the protein rising faster than its "
+                               "glycosylation.",
+                    caveat="A large delta built from two small, noisy fold changes is not "
+                           "more reliable than a small one built from two solid ones.",
+                ),
                 static_builder=lambda: figure_style.static_bar(
                     rank.iloc[::-1], "Gene", "Protein_Normalized_Delta_log2FC",
                     horizontal=True,
                     color_map=figure_style.categorical_colors(
                         rank["Biological_Interpretation"]) if "Biological_Interpretation" in rank.columns else None,
-                    xlabel="Glyco log2FC - total protein log2FC",
+                    xlabel="Glyco log$_2$FC - total protein log$_2$FC",
                     ylabel="Protein/gene ID"),
             )
 
@@ -3031,7 +3126,7 @@ def render_differential_input_qc(
                 barmode="overlay",
                 opacity=0.65,
                 marginal="box",
-                labels={"log2FC": "log2 fold-change"},
+                labels={"log2FC": "log<sub>2</sub> fold-change"},
                 height=470,
             )
             fig.add_vline(x=0, line_dash="dash", line_color="black")
@@ -3040,10 +3135,24 @@ def render_differential_input_qc(
             fig.update_layout(plot_bgcolor="white", paper_bgcolor="white")
             show_plot(
                 fig, "gpi_input_log2fc_distribution",
+                help=dict(
+                    what_it_shows="The spread of fold changes in each input file, drawn on "
+                                  "one axis so the two can be compared before anything is "
+                                  "integrated.",
+                    how_it_is_made=[
+                        "Every row's log2 fold change from each file, with no filtering.",
+                        "The dashed line is no change; the dotted lines are the cutoffs.",
+                    ],
+                    read_it_as="The two should be centred near zero. A file centred away "
+                               "from zero suggests a normalisation difference rather than "
+                               "biology, and will tilt every comparison that follows.",
+                    caveat="A wider glyco distribution is normal: glycopeptides are measured "
+                           "on fewer spectra than proteins, so they are noisier.",
+                ),
                 static_builder=lambda: figure_style.static_histogram(
                     plot_df, "log2FC", group="Dataset", bins=80,
                     color_map=figure_style.categorical_colors(plot_df["Dataset"]),
-                    xlabel="log2 fold-change", legend_title="Dataset",
+                    xlabel="log$_2$ fold-change", legend_title="Dataset",
                     vlines=(0, glyco_lfc_thr, -glyco_lfc_thr)),
             )
 
@@ -3205,8 +3314,8 @@ def generate_standard_figures(
         ax2.axvline(-prot_lfc_thr, color="#444", ls=":", lw=1)
         ax2.axhline(glyco_lfc_thr, color="#444", ls=":", lw=1)
         ax2.axhline(-glyco_lfc_thr, color="#444", ls=":", lw=1)
-        ax2.set_xlabel("Protein log2FC")
-        ax2.set_ylabel("Glyco log2FC")
+        ax2.set_xlabel("Protein log$_2$FC")
+        ax2.set_ylabel("Glyco log$_2$FC")
         ax2.set_title("Global Glyco vs Protein Fold-Change Concordance", pad=12)
         ax2.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=figure_style.LEGEND)
         figure_style.clean_spines(ax2)
@@ -3228,7 +3337,7 @@ def generate_standard_figures(
         ax3.axvline(0, color="black", ls="--", lw=1)
         ax3.set_yticks(y)
         ax3.set_yticklabels(disc["Gene"])
-        ax3.set_xlabel("log2FC")
+        ax3.set_xlabel("log$_2$FC")
         ax3.set_title("Top Discordant Protein/gene IDs", pad=12)
         ax3.legend(frameon=False, fontsize=figure_style.LEGEND)
         figure_style.clean_spines(ax3)
@@ -3402,7 +3511,7 @@ def render_glycopeptide_volcano(
         color="VolcanoStatus",
         color_discrete_map=gpi_status_colors(),
         hover_data=hover_cols,
-        labels={g_lfc_col: "log2 Fold-Change", "neg_log10_metric": f"-log10({metric_col})"},
+        labels={g_lfc_col: "log<sub>2</sub> Fold-Change", "neg_log10_metric": f"-log<sub>10</sub>({metric_col})"},
         height=620,
     )
     fig_vol.add_vline(x=0, line_dash="solid", line_color="black")
@@ -3412,10 +3521,25 @@ def render_glycopeptide_volcano(
     fig_vol.update_layout(plot_bgcolor="white", paper_bgcolor="white", margin=dict(t=35, l=45, r=40, b=55))
     show_plot(
         fig_vol, "glycopeptide_volcano_interactive",
+        help=dict(
+            what_it_shows="Every glycopeptide, with the size of its change left to right "
+                          "and the strength of the evidence for it going up.",
+            how_it_is_made=[
+                "One dot per glycopeptide row, taken from the glyco results table as it "
+                "came; nothing is recalculated here.",
+                "Colour is the call made by the two thresholds.",
+            ],
+            formula="x = log2FC\ny = -log10(metric)\n\n"
+                    "significant if  metric <= alpha  AND  |log2FC| >= cutoff",
+            read_it_as="Far from the centre and high up is a large change with good "
+                       "evidence. High but near the centre is a small change measured well.",
+            caveat="This says nothing about the protein. A glycopeptide here may be moving "
+                   "only because its whole protein is.",
+        ),
         static_builder=lambda: figure_style.static_scatter(
             vdf, g_lfc_col, "neg_log10_metric", color="VolcanoStatus",
             color_map=gpi_status_colors(),
-            xlabel="log2 Fold-Change", ylabel=f"-log10({metric_col})",
+            xlabel="log$_2$ Fold-Change", ylabel=f"-log$_{{10}}$({metric_col})",
             legend_title="Status",
             vlines=(0, lfc_thr, -lfc_thr),
             hlines=(-np.log10(alpha),)),
@@ -3497,6 +3621,27 @@ def render_evidence_score_landscape(merged_gene: pd.DataFrame):
     fig.add_vline(x=1.0, line_dash="dash", line_color="gray")
     show_plot(
         fig, "gpi_evidence_score_landscape",
+        help=dict(
+            what_it_shows="Candidates placed by how large their glyco-minus-protein effect "
+                          "is and how much evidence stands behind it.",
+            how_it_is_made=[
+                "The effect is the absolute difference between the glyco and protein fold "
+                "changes, falling back to the glyco fold change when the protein is missing.",
+                "The score multiplies that effect by the significance, by how many "
+                "glycopeptides supported it, and by how consistent they were.",
+                "Support enters as log1p so that twenty supporting peptides do not count "
+                "ten times as much as two.",
+            ],
+            formula="effect = |log2FC(glyco) - log2FC(protein)|\n\n"
+                    "score  = effect\n"
+                    "       * -log10(metric)\n"
+                    "       * log1p(number of significant glycopeptides)\n"
+                    "       * glyco consistency, clipped to 0..1",
+            read_it_as="Top right is a large effect that several consistent glycopeptides "
+                       "agree on. Bottom right is a large effect resting on one measurement.",
+            caveat="The score is a ranking aid, not a statistic. It has no null distribution "
+                   "and no p-value, so do not report a cutoff on it as a result.",
+        ),
         static_builder=lambda: figure_style.static_scatter(
             plot_df, "Abs_Delta_log2FC", "Evidence_Score",
             color="Evidence_Tier" if "Evidence_Tier" in plot_df.columns else None,
@@ -3504,7 +3649,7 @@ def render_evidence_score_landscape(merged_gene: pd.DataFrame):
                   if "glyco_significant_peptides" in plot_df.columns else None),
             color_map=(figure_style.categorical_colors(plot_df["Evidence_Tier"])
                        if "Evidence_Tier" in plot_df.columns else None),
-            xlabel="Absolute glyco minus protein log2FC",
+            xlabel="Absolute glyco minus protein log$_2$FC",
             ylabel="Evidence score", legend_title="Evidence tier",
             title="Candidate prioritization: effect size vs evidence support",
             vlines=(1.0,)),
@@ -3601,13 +3746,30 @@ def render_protein_normalized_glycopeptide_volcano(
     fig.update_layout(plot_bgcolor="white", paper_bgcolor="white")
     show_plot(
         fig, "protein_normalized_glycopeptide_volcano",
+        help=dict(
+            what_it_shows="A volcano of the glycosylation change with the protein's own "
+                          "change taken out, so what is left is glycosylation.",
+            how_it_is_made=[
+                "Each glycopeptide's protein fold change is subtracted from its own.",
+                "The significance on the vertical axis is still the glycopeptide's, because "
+                "subtracting the two fold changes does not give a new test.",
+            ],
+            formula="x = log2FC(glyco) - log2FC(protein)\n"
+                    "y = -log10(metric of the glycopeptide)",
+            read_it_as="A glycopeptide far from zero here changed more, or less, than its "
+                       "protein did. One near zero changed exactly as much as its protein, "
+                       "whatever the size of that change.",
+            caveat="The vertical axis is borrowed from the glyco test and does not account "
+                   "for the uncertainty in the protein measurement that was subtracted, so "
+                   "it overstates the confidence in the difference.",
+        ),
         static_builder=lambda: figure_style.static_scatter(
             plot_df, "Glyco_minus_Protein_log2FC", "neg_log10_metric",
             color="Protein_Normalized_Class",
             color_map=figure_style.categorical_colors(
                 plot_df["Protein_Normalized_Class"]),
-            xlabel="Glycopeptide log2FC minus total-protein log2FC",
-            ylabel=f"-log10({g_metric_col})", legend_title="Class",
+            xlabel="Glycopeptide log$_2$FC minus total-protein log$_2$FC",
+            ylabel=f"-log$_{{10}}$({g_metric_col})", legend_title="Class",
             title="Protein-normalized glycopeptide evidence",
             vlines=(0, delta_thr, -delta_thr),
             hlines=((-np.log10(glyco_alpha),) if glyco_alpha > 0 else ())),
@@ -3683,6 +3845,21 @@ def render_global_glycan_composition_summary(
     fig.update_layout(yaxis={"categoryorder": "total ascending"}, plot_bgcolor="white", paper_bgcolor="white")
     show_plot(
         fig, "glycan_composition_summary",
+        help=dict(
+            what_it_shows="Which glycan compositions the significant glycopeptides carried, "
+                          "counted across the dataset.",
+            how_it_is_made=[
+                "Glycopeptides passing the thresholds are grouped by their reported "
+                "composition and counted.",
+                "Compositions are shown as named residues; the counts come from the search "
+                "output unchanged.",
+            ],
+            formula="four numbers  -> Hex HexNAc NeuAc Fuc\n"
+                    "five numbers  -> Hex HexNAc NeuAc Fuc NeuGc\n\n"
+                    "2 2 0 0  ->  Hex2HexNAc2",
+            caveat="This counts identifications, not abundance, and reflects what the search "
+                   "database contained as much as what was on the protein.",
+        ),
         static_builder=lambda: figure_style.static_bar(
             counts.groupby("Glycan_Label", as_index=False)["Glycopeptide_Count"].sum()
                   .sort_values("Glycopeptide_Count"),
@@ -3972,7 +4149,7 @@ def render_professional_gpi_start_panel(upload_disabled: bool = True):
         <div class="gpi-info-box">
             Upload glycoproteome and total protein data using the left sidebar
             <div class="gpi-info-box-sub">
-                Want to try it first? Open <b>Download example files</b> in the sidebar for a small example pair.
+                Want to try it first? Open <b>Example data</b> above and load the bundled pair.
             </div>
         </div>
         """,
@@ -4501,10 +4678,48 @@ def render_site_abundance_boxplots(glyco_sub, prot_sub, g_int_cols, p_int_cols,
     site_rows = glyco_sub[glyco_sub[site_col] == chosen_site]
     prot_pairs, _, _ = occupancy.match_channels(glyco_sub, prot_sub, g_int_cols, p_int_cols)
 
+    # -----------------------------------------------------------------
+    # Which glycan
+    #
+    # A site usually carries several glycoforms, and this track used to be
+    # the sum of all of them under the name "Glycopeptides at site". That
+    # hides the thing most worth seeing: whether one glycoform is driving
+    # the change while the others sit still. The glycans present are listed
+    # and one can be singled out, and whatever is drawn says so by name.
+    # -----------------------------------------------------------------
+    glycan_col = detect_glycan_col(site_rows)
+    glycan_choice = GLYCAN_ALL_LABEL
+    if glycan_col and not site_rows.empty:
+        present = [g for g in site_rows[glycan_col].dropna().astype(str).unique()]
+        present = sorted(dict.fromkeys(present))
+        if len(present) > 1:
+            glycan_choice = st.selectbox(
+                "Glycan",
+                [GLYCAN_ALL_LABEL] + present,
+                key=f"gpi_site_box_glycan_{gene_label}_{chosen_site}",
+                format_func=lambda v: (f"{v} ({len(present)} glycoforms)"
+                                       if v == GLYCAN_ALL_LABEL
+                                       else format_glycan_label(v)),
+                help="A site can carry several glycans. Summed, they answer whether "
+                     "the site as a whole changed; one at a time, they answer which "
+                     "glycoform changed.",
+            )
+        elif present:
+            glycan_choice = present[0]
+
+    if glycan_col and glycan_choice != GLYCAN_ALL_LABEL:
+        glyco_track_rows = site_rows[site_rows[glycan_col].astype(str) == glycan_choice]
+        glyco_track_name = f"Glycopeptide \u00b7 {format_glycan_label(glycan_choice, keep_code=False)}"
+    else:
+        glyco_track_rows = site_rows
+        n_forms = (site_rows[glycan_col].nunique(dropna=True) if glycan_col else 0)
+        glyco_track_name = (f"Glycopeptides at site (sum of {n_forms} glycoforms)"
+                            if n_forms > 1 else "Glycopeptides at site")
+
     tracks = {}
     tracks["Parent protein"] = _site_track_values(prot_sub, prot_sub, prot_pairs, how="median")
-    tracks["Glycopeptides at site"] = _site_track_values(
-        site_rows, site_rows, {c: c for c in g_int_cols}, how="sum")
+    tracks[glyco_track_name] = _site_track_values(
+        glyco_track_rows, glyco_track_rows, {c: c for c in g_int_cols}, how="sum")
 
     aggregated, pep_pairs, peptide_problem = prepare_peptide_aggregate(
         glyco_sub, g_int_cols, peptide_col)
@@ -4572,7 +4787,49 @@ def render_site_abundance_boxplots(glyco_sub, prot_sub, g_int_cols, p_int_cols,
             "the boxes."
         )
 
-    order = [t for t in ("Parent protein", "Unglycosylated peptide", "Glycopeptides at site")
+    plot_help(
+        what_it_shows=(
+            "One glycosylation site, with up to three measurements of it side by "
+            "side across the same samples: the protein it sits on, the same "
+            "peptide without a glycan, and the glycopeptide carrying it."
+        ),
+        how_it_is_made=[
+            "**Parent protein** is the median across that protein's rows in the "
+            "total protein file, taken channel by channel.",
+            "**Glycopeptide** is the sum of the glycopeptide rows at this site, "
+            "channel by channel. If one glycan is chosen above, only that "
+            "glycoform's rows are summed.",
+            "**Unglycosylated peptide** is the sum of the rows in the peptide "
+            "file whose sequence matches this peptide's backbone. It only "
+            "appears when a peptide-level file has been uploaded and a match "
+            "was found.",
+            "Channels are paired between the glyco and protein files by their "
+            "reporter mass, not by column order, so the files do not have to be "
+            "in the same order.",
+        ],
+        formula=(
+            "parent protein   = median(protein rows of this gene)      per channel\n"
+            "glycopeptide     = sum(glyco rows at this site)           per channel\n"
+            "unglycosylated   = sum(peptide rows matching backbone)    per channel\n"
+            "\n"
+            "on the 0-100 scale:\n"
+            "    shown = 100 * value / max(value over the samples in that track)"
+        ),
+        read_it_as=(
+            "Compare how each track moves between the groups, not how tall the "
+            "tracks are. A glycopeptide that rises with its protein is a protein "
+            "change. One that rises while the protein and the unglycosylated form "
+            "sit still is a glycosylation change."
+        ),
+        caveat=(
+            "The three tracks are measured in different runs and on different "
+            "scales, so their heights are not comparable to each other. On the "
+            "0-100 scale each track is scaled to its own maximum, which makes "
+            "that explicit."
+        ),
+    )
+
+    order = [t for t in ("Parent protein", "Unglycosylated peptide", glyco_track_name)
              if t in tracks]
     fig = build_site_boxplot_figure(tracks, order, groups, as_percent,
                                     f"{gene_label} — site {chosen_site}")
@@ -5066,6 +5323,15 @@ def main():
                  "works without it.",
         )
 
+        # Example data, loaded in place rather than downloaded and re-uploaded.
+        # The file names live in example_data.py; that is the one file to edit.
+        with st.expander("Example data", expanded=False):
+            example_data.render_loader("GPI")
+
+        glyco_file = glyco_file or example_data.loaded(ss, "GPI", "glyco")
+        prot_file = prot_file or example_data.loaded(ss, "GPI", "protein")
+        peptide_file = peptide_file or example_data.loaded(ss, "GPI", "peptide")
+
         # Read once, here, and keep the table. Streamlit discards an uploader's
         # state on any rerun that does not draw that uploader, so a file asked
         # for inside a collapsible step disappeared whenever the user opened a
@@ -5092,17 +5358,6 @@ def main():
             for stale in ("gpi_peptide_raw", "gpi_peptide_sig", "gpi_peptide_cache"):
                 ss.pop(stale, None)
 
-        example_dir = Path(__file__).resolve().parent / "assets" / "example" / "GPI"
-        with st.expander("Download example files", expanded=False):
-            st.caption("A small synthetic pair (made-up genes) to try the workflow and see the expected layout.")
-            for fname, label in [("demo_glyco_results.csv", "Example glyco results"),
-                                 ("demo_protein_results.csv", "Example protein results")]:
-                fpath = example_dir / fname
-                if fpath.exists():
-                    add_bytes_download_button(label, fpath.read_bytes(), fname, key_suffix=f"example_{fname}")
-                else:
-                    st.caption(f"{fname} not found in assets/example/GPI.")
-
         current_sig = None
         if glyco_file and prot_file:
             current_sig = (glyco_file.name, glyco_file.size, prot_file.name, prot_file.size)
@@ -5110,8 +5365,12 @@ def main():
         st.divider()
         st.markdown("### Significance Thresholds")
         metric_choice = st.radio(
-            "Significance metric", ["FDR (q-value)", "Nominal p-value"], index=0,
-            help="q-value is recommended. If a table has no q-value column, its p-value is used and the column check above says so.",
+            "Significance metric", ["Nominal p-value", "FDR (q-value)"], index=0,
+            help="The p-value is the default, so nothing is hidden before you have "
+                 "looked at it. Switch to the q-value before you report a result: a "
+                 "glyco table of ten thousand rows throws up five hundred at p <= 0.05 "
+                 "by chance alone. If a table has no q-value column its p-value is "
+                 "used, and the column check above says so.",
         )
         use_q = metric_choice.startswith("FDR")
 
@@ -5524,7 +5783,7 @@ def main():
                         selected_metric_col,
                     ],
                     height=600,
-                    title=f"Glycopeptide ({selected_metric_col} < {sig_alpha}, |log2FC| > {log2fc_thr})"
+                    title=f"Glycopeptide ({selected_metric_col} < {sig_alpha}, |log$_2$FC| > {log2fc_thr})"
                 )
 
                 fig_wfl.add_hline(y=0, line_dash="solid", line_color="black")
@@ -5571,7 +5830,7 @@ def main():
 
                 fig_wfl.update_layout(
                     xaxis_title="Glycopeptide",
-                    yaxis_title="log2 Fold-Change",
+                    yaxis_title="log<sub>2</sub> Fold-Change",
 
                     # REMOVE GRID
                     xaxis=dict(
@@ -5613,10 +5872,22 @@ def main():
 
                 show_plot(
                     fig_wfl, "glycopeptide_waterfall_interactive",
+                    help=dict(
+                        what_it_shows="Every glycopeptide sorted by its fold change, so the "
+                                      "shape of the whole result can be seen at once.",
+                        how_it_is_made=[
+                            "Glycopeptides are sorted by log2 fold change and given a rank.",
+                            "Colour is the call made by the two thresholds.",
+                        ],
+                        formula="x = rank after sorting by log2FC\ny = log2FC",
+                        read_it_as="A steep curve at both ends with a flat middle is a normal "
+                                   "result. A curve that is steep throughout suggests a global "
+                                   "shift, which is usually normalisation rather than biology.",
+                    ),
                     static_builder=lambda: figure_style.static_scatter(
                         wfl, "Rank", g_lfc_col, color="Status",
                         color_map=gpi_status_colors(),
-                        xlabel="Glycopeptide Rank", ylabel="log2 Fold-Change",
+                        xlabel="Glycopeptide Rank", ylabel="log$_2$ Fold-Change",
                         legend_title="Status",
                         hlines=(0, log2fc_thr, -log2fc_thr),
                         figsize=(10.0, 7.0)),
@@ -5982,7 +6253,7 @@ def main():
                             ax_pep.set_yticklabels(
                                 [_short_peptide_label(x, max_len=68) for x in pe["Row_Label"]],
                                 fontsize=8, fontweight=figure_style.LABEL_WEIGHT)
-                            ax_pep.set_xlabel("Glyco minus protein log2FC" if plot_lfc_col == "Glyco_minus_Protein_log2FC" else "Glycopeptide log2 fold-change", fontweight="bold")
+                            ax_pep.set_xlabel("Glyco minus protein log$_2$FC" if plot_lfc_col == "Glyco_minus_Protein_log2FC" else "Glycopeptide log$_2$ fold-change", fontweight="bold")
                             ax_pep.set_ylabel("Peptide  \u00b7  site  \u00b7  glycan", fontweight="bold")
                             ax_pep.set_title("Peptide-level glycosylation evidence", pad=12,
                                              fontsize=figure_style.PANEL_TITLE, fontweight="bold")
@@ -6043,13 +6314,43 @@ def main():
                 if with_view == "Protein vs glycopeptide":
                     with st.container(border=True):
                         st.markdown("#### Protein levels vs glycopeptide levels")
-                        st.caption(
-                            "Every glycopeptide in the dataset, not just this gene's. "
-                            "Each dot's height is that glycopeptide's own fold change and "
-                            "its left-right position is the fold change of the protein it "
-                            "came from, so one protein is one vertical column. A column "
-                            "well off the zero line while its protein sits at zero is "
-                            "glycosylation changing on its own."
+                        plot_help(
+                            what_it_shows=(
+                                "Every glycopeptide in the dataset, not just this gene's. "
+                                "A dot's height is that glycopeptide's own fold change; its "
+                                "left-right position is the fold change of the protein it "
+                                "came from. One protein is therefore one vertical column of "
+                                "dots, all sharing an x value."
+                            ),
+                            how_it_is_made=[
+                                "Each glycopeptide row keeps its own log2 fold change from "
+                                "the glyco results table.",
+                                "Its protein's log2 fold change is looked up in the total "
+                                "protein results table, matched on gene.",
+                                "Glycopeptides whose protein is not in the protein table are "
+                                "dropped, because they would have no x position.",
+                                "Labels go to the proteins with the largest value of "
+                                "whichever measure is chosen below the plot.",
+                            ],
+                            formula=(
+                                "x = log2FC(protein)\n"
+                                "y = log2FC(glycopeptide)\n"
+                                "\n"
+                                "divergence = | median(y over that protein) - x |\n"
+                                "spread     = max(y) - min(y)   over that protein"
+                            ),
+                            read_it_as=(
+                                "A column on the diagonal is a protein change the "
+                                "glycopeptides merely follow. A column far above or below "
+                                "zero while its protein sits at zero is glycosylation "
+                                "changing on its own. A tall column means the glycoforms of "
+                                "one protein disagree with each other."
+                            ),
+                            caveat=(
+                                "Neither axis carries a significance value, so a dot far "
+                                "from zero is not necessarily a reliable change. Use the "
+                                "volcano or the evidence view for that."
+                            ),
                         )
 
                         pvg_cols = st.columns([0.34, 0.33, 0.33])
@@ -6130,7 +6431,7 @@ def main():
                             fig_ratio, ax_ratio = plt.subplots(figsize=(8.5, 4.5))
                             ax_ratio.plot(ratio_df["Sample"], ratio_df["log2Ratio"], marker="o", lw=2)
                             ax_ratio.axhline(0, color="black", ls="--", lw=1)
-                            ax_ratio.set_ylabel("log2 glyco signal - log2 protein signal")
+                            ax_ratio.set_ylabel("log$_2$ glyco signal - log$_2$ protein signal")
                             ax_ratio.set_xlabel("TMT channel")
                             ax_ratio.set_title("Scale-aware relative glyco-protein signal by channel", pad=12)
                             plt.setp(ax_ratio.get_xticklabels(), rotation=45, ha="right")
@@ -6335,12 +6636,34 @@ def main():
                         fig_rc.update_layout(plot_bgcolor="white", paper_bgcolor="white")
                         show_plot(
                             fig_rc, "ratio_consistency_dotplot",
+                            help=dict(
+                                what_it_shows="Whether each protein's glyco-to-protein ratio "
+                                              "moved the same way in every sample, or only on "
+                                              "average.",
+                                how_it_is_made=[
+                                    "Within each sample, the protein signal is divided out of "
+                                    "the glyco signal, in log space.",
+                                    "The horizontal axis is the mean of those per-sample values.",
+                                    "The vertical axis is the share of samples agreeing on the "
+                                    "direction, so it runs from 0.5 to 1.",
+                                ],
+                                formula="per sample:  r = log2(glyco) - log2(protein)\n\n"
+                                        "x = mean(r over samples)\n"
+                                        "y = max(samples up, samples down)\n"
+                                        "    / (samples up + samples down)",
+                                read_it_as="Top left and top right are proteins where every "
+                                           "sample agreed. Anything near 0.5 is a mean built "
+                                           "from samples pointing both ways.",
+                                caveat="With few samples, perfect consistency is easy to reach "
+                                       "by chance: four samples all agreeing happens one time "
+                                       "in eight.",
+                            ),
                             static_builder=lambda: figure_style.static_scatter(
                                 plot_df, "mean_log2Ratio",
                                 "sample_direction_consistency",
                                 color="Status", size="n_samples",
                                 color_map=cmap,
-                                xlabel="Mean log2 glyco signal - log2 protein signal",
+                                xlabel="Mean log$_2$ glyco signal - log$_2$ protein signal",
                                 ylabel="Per-sample direction consistency",
                                 legend_title="Status",
                                 vlines=(0,), hlines=(0.5,)),
@@ -6385,13 +6708,30 @@ def main():
                             add_dataframe_download_buttons(enrich_df, "gpi_gene_set_enrichment", key_suffix="gene_set_enrichment")
                             top_plot = enrich_df.head(20).copy()
                             top_plot["neg_log10_p"] = -np.log10(top_plot["p_value"].clip(lower=1e-300))
-                            fig_en = px.bar(top_plot.iloc[::-1], x="neg_log10_p", y="GeneSet", orientation="h", hover_data=["Overlap", "SetSizeInBackground", "Genes"], labels={"neg_log10_p": "-log10(p-value)", "GeneSet": "Gene set"}, height=max(420, 24 * len(top_plot)))
+                            fig_en = px.bar(top_plot.iloc[::-1], x="neg_log10_p", y="GeneSet", orientation="h", hover_data=["Overlap", "SetSizeInBackground", "Genes"], labels={"neg_log10_p": "-log<sub>10</sub>(p-value)", "GeneSet": "Gene set"}, height=max(420, 24 * len(top_plot)))
                             show_plot(
                                 fig_en, "gpi_gene_set_enrichment",
+                                help=dict(
+                                    what_it_shows="Gene sets that are over-represented among "
+                                                  "the proteins selected here.",
+                                    how_it_is_made=[
+                                        "The selected proteins are compared against each gene "
+                                        "set, with the rest of the measured proteins as the "
+                                        "background.",
+                                        "The bar is -log10 of the p-value, so a longer bar is "
+                                        "a smaller p-value.",
+                                    ],
+                                    formula="bar = -log10(p)",
+                                    caveat="The background is the proteins that were measured, "
+                                           "not every protein that exists. Glycoproteomics "
+                                           "enriches for secreted and membrane proteins, so "
+                                           "those terms come up easily and mean less than they "
+                                           "would in a whole-proteome experiment.",
+                                ),
                                 static_builder=lambda: figure_style.static_bar(
                                     top_plot.iloc[::-1], "GeneSet", "neg_log10_p",
                                     horizontal=True,
-                                    xlabel="-log10(p-value)", ylabel="Gene set"),
+                                    xlabel="-log$_{10}$(p-value)", ylabel="Gene set"),
                             )
 
                 elif vis_choice == "Discordant Rank Plot":
@@ -6408,7 +6748,7 @@ def main():
                         ax_d.axvline(0, color="black", ls="--", lw=1)
                         ax_d.set_yticks(y)
                         ax_d.set_yticklabels(disc["Gene"])
-                        ax_d.set_xlabel("log2FC")
+                        ax_d.set_xlabel("log$_2$FC")
                         ax_d.set_title("Proteins ranked by glyco-protein divergence", pad=12)
                         ax_d.legend(frameon=False, fontsize=figure_style.LEGEND)
                         figure_style.clean_spines(ax_d)

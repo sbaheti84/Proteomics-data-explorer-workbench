@@ -37,6 +37,15 @@ except Exception:  # logging must never stop the app
     _wb_log = None
 LOG = logging.getLogger("workbench")
 
+# fontTools reads the font files Matplotlib embeds when a figure is saved as a
+# PDF or PS, and complains about two harmless things in some system fonts: a
+# few spare bytes at the end of the font's name table, and a creation date that
+# is too small to be the format's own kind of timestamp. Neither says anything
+# about the data or the figure, both come from the font file rather than from
+# this app, and between them they filled the console with hundreds of lines on
+# an ordinary session. Errors still get through.
+logging.getLogger("fontTools").setLevel(logging.ERROR)
+
 import streamlit as st
 
 # Imported early so the non-interactive Matplotlib backend is chosen before any
@@ -149,6 +158,10 @@ def load_module_safely(module_name: str):
 #   omics    -> "glyco" | "proteome" | "integration"  (home page row)
 #   quant    -> "TMT" | "Label-free" | ""              (badge on the card)
 #   inputs   -> what the researcher must upload, in plain words
+#   methods  -> the tests and corrections it runs. Not on the card: a card is
+#               read while deciding which app to open, and a list of tests does
+#               not help with that. It is in one folded block at the bottom of
+#               the home page, where it can be compared across the apps.
 # =============================================================================
 APPS = [
     {
@@ -159,8 +172,10 @@ APPS = [
         "omics": "glyco",
         "quant": "TMT",
         "icon": ":material/bubble_chart:",
-        "desc": "One TMT plex of glycopeptide data: channel-loading check, QC, statistics (limma, t-tests, ANOVA) and plots.",
-        "inputs": "pGlyco + Proteome Discoverer exports, or MSFragger psm.tsv + peptide.tsv",
+        "desc": "Glycopeptide differential abundance within one TMT plex.",
+        "inputs": "pGlyco + Proteome Discoverer, or MSFragger psm.tsv + peptide.tsv",
+        "methods": "Channel-loading, missing-value and correlation QC. limma moderated t, "
+                   "Student's or Welch's t, one-way ANOVA or moderated F. Benjamini-Hochberg FDR.",
     },
     {
         "key": "glyco-lfq",
@@ -170,8 +185,11 @@ APPS = [
         "omics": "glyco",
         "quant": "Label-free",
         "icon": ":material/bubble_chart:",
-        "desc": "The same glyco workflow for label-free data, built from per-sample runs.",
-        "inputs": "pGlyco LFQ matrix, or one MSFragger .tsv per sample run",
+        "desc": "The same, for label-free runs, where a missing value may mean absent "
+                "rather than unmeasured.",
+        "inputs": "pGlyco LFQ matrix, or one MSFragger .tsv per run",
+        "methods": "Presence filtering and imputation first, then the same tests and "
+                   "Benjamini-Hochberg FDR as the TMT glyco app.",
     },
     {
         "key": "proteome-tmt",
@@ -181,8 +199,11 @@ APPS = [
         "omics": "proteome",
         "quant": "TMT",
         "icon": ":material/biotech:",
-        "desc": "Protein-level QC, normalization, batch correction, statistics and report.",
+        "desc": "Protein differential abundance within one TMT plex.",
         "inputs": "Protein abundance table (CSV or Excel)",
+        "methods": "Quantile or median normalization. ComBat batch correction, keeping the "
+                   "biological covariate. limma moderated t, t-tests, ANOVA. "
+                   "Benjamini-Hochberg FDR.",
     },
     {
         "key": "proteome-lfq",
@@ -192,9 +213,11 @@ APPS = [
         "omics": "proteome",
         "quant": "Label-free",
         "icon": ":material/biotech:",
-        "desc": "Label-free protein workflow: filtering, normalization, your choice of imputation "
-                "(built-in or NAguideR), batch correction, limma and t-tests, report.",
+        "desc": "The same, for label-free runs, with filtering and imputation first.",
         "inputs": "LFQ protein intensity table (CSV, TSV or Excel)",
+        "methods": "Presence filtering, normalization, imputation (built-in or NAguideR). "
+                   "ComBat batch correction. limma moderated t and t-tests. "
+                   "Benjamini-Hochberg FDR.",
     },
     {
         "key": "integrator",
@@ -204,9 +227,13 @@ APPS = [
         "omics": "integration",
         "quant": "",
         "icon": ":material/merge:",
-        "desc": "Compare glycosite changes with protein changes to separate glycosylation "
-                "effects from protein abundance effects.",
-        "inputs": "Glyco results + protein results, each with gene ID, log2FC and p- or q-value",
+        "desc": "Takes each protein's own change out of its glycopeptides', leaving the "
+                "change in glycosylation.",
+        "inputs": "Glyco and protein results, each with gene ID, log\u2082FC and a p- or "
+                  "q-value, from the same samples. Peptide export optional, for occupancy.",
+        "methods": "Per protein: log\u2082FC(glyco) minus log\u2082FC(protein). Site- and "
+                   "glycan-resolved, with per-sample occupancy where a peptide-level file "
+                   "is supplied.",
     },
 ]
 APP_BY_KEY = {a["key"]: a for a in APPS}
@@ -522,8 +549,14 @@ def render_home():
             Proteomics data explorer workbench
         </h1>
         <p style='text-align: center; font-size: 1.15em; color: #5f6368;
-                  margin-top: 8px; margin-bottom: 1.6rem; font-weight: 400;'>
-            Pick the app that matches your data: what you measured, and how it was quantified.
+                  margin-top: 8px; margin-bottom: 0.4rem; font-weight: 400;'>
+            From a search-engine output to differential abundance and figures:
+            QC, normalization, batch correction, statistics with FDR control, and
+            glyco-to-proteome integration.
+        </p>
+        <p style='text-align: center; font-size: 0.95em; color: #80868b;
+                  margin-top: 0px; margin-bottom: 1.6rem; font-weight: 400;'>
+            Pick the app by what you measured and how it was quantified.
         </p>
         """,
         unsafe_allow_html=True,
@@ -549,30 +582,71 @@ def render_home():
         st.write("")
 
     with st.container(border=True):
-        st.markdown("**Measured both glycopeptides and proteins? The apps fit together like this:**")
+        st.markdown(
+            "**Measured both glycopeptides and proteins?** A glycopeptide can rise simply "
+            "because its protein did. Running the two separately and subtracting one from "
+            "the other is what separates the two, and it only works if both were measured "
+            "on the same samples and compared in the same direction."
+        )
         f1, f2, f3 = st.columns(3, gap="large")
         f1.markdown(
             ":material/counter_1: **GlycoExplorer** (TMT or Label-free)  \n"
-            "Run the statistics, then open **Download Full Dataset (Unfiltered)** and save the CSV."
+            "Run the statistics, then **Download Full Dataset (Unfiltered)**. "
+            "Export unfiltered: the integrator needs the proteins that did *not* move as "
+            "much as the ones that did."
         )
         f2.markdown(
             ":material/counter_2: **Total Proteome** (TMT or Label-free)  \n"
-            "Same groups and reference group, then **Download Full Dataset (Unfiltered)**."
+            "The same samples, the same two groups, the same reference group, and the same "
+            "normalization choice. Then **Download Full Dataset (Unfiltered)**."
         )
         f3.markdown(
             ":material/counter_3: **Integrator**  \n"
-            "Upload both tables to see which glyco changes are more than a change in protein amount."
+            "Upload both tables. Every glycopeptide gets its protein's fold change "
+            "subtracted, so what is left is glycosylation."
         )
 
     st.divider()
+    with st.expander("What each app runs", expanded=False):
+        st.caption(
+            "The cards above say what each app is for. This says what it does."
+        )
+        for omics, row_title, _ in ROWS:
+            for app in [a for a in APPS if a["omics"] == omics and a.get("methods")]:
+                st.markdown(f"**{app['title']}** \u2014 {app['methods']}")
+
+    with st.expander("What the integration assumes, and what it cannot tell you", expanded=False):
+        st.markdown(
+            "**It assumes.** The two experiments share the same samples, the same group "
+            "assignment and the same reference group, so the two fold changes are on the "
+            "same scale and in the same direction. It also assumes both were normalized "
+            "comparably: a global shift in one file and not the other is subtracted straight "
+            "into every protein's result and will look like widespread glycosylation change."
+        )
+        st.markdown(
+            "**It cannot tell you** whether a difference is significant. The subtraction "
+            "combines two measurements but produces no new test, so the significance shown "
+            "beside it is the glycopeptide's own and does not carry the uncertainty in the "
+            "protein value that was taken out. Treat a large difference as a candidate to "
+            "follow up, not as a result with a p-value."
+        )
+        st.markdown(
+            "**Occupancy needs more than results tables.** Dividing a glycopeptide by its "
+            "protein gives a relative signal, not the fraction of the site that was "
+            "glycosylated. For occupancy, supply the peptide-level export as well, so the "
+            "unglycosylated form of the same backbone can be measured in the same samples."
+        )
+
     tip1, tip2, tip3 = st.columns(3, gap="large")
     tip1.markdown(
-        ":material/description: **Not sure about the file format?**  \n"
-        "Open the app and look in its sidebar for example files."
+        ":material/description: **File formats**  \n"
+        "Each app lists the columns it needs and shows an example file in its sidebar. "
+        "Column names are detected, not assumed, and can be overridden."
     )
     tip2.markdown(
         ":material/swap_horiz: **Switching apps starts fresh.**  \n"
-        "Download your tables, plots and report before you switch."
+        "Nothing is carried between apps, by design: each keeps its own normalization and "
+        "grouping. Download your tables, figures and report before you switch."
     )
     tip3.markdown(
         ":material/help: **Something not working?**  \n"

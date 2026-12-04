@@ -14,7 +14,10 @@ import uuid
 import warnings
 import numpy as np
 import pandas as pd
+import example_data  # where the bundled example files live
 import figure_style
+# One definition of the figure defaults, applied so that a seaborn style imported by another module cannot replace the font list.
+figure_style.apply_global_style()
 import streamlit as st
 from download_utility import help_popover  # help text behind a small button
 from download_utility import add_download_button, add_matplotlib_download_buttons, add_plotly_download_buttons
@@ -66,7 +69,7 @@ from ge.diff_results_utility import (
     LIMMA_T, LIMMA_F, CLASSIC_ANOVA, PAIRWISE_TESTS, MULTIGROUP_TESTS, TEST_HELP,
 )
 from ge.batch_correcttion import apply_combat_batch_correction
-from figure_utils import show_figure  # draws a figure, then frees it
+from figure_utils import show_figure, plot_help  # draw a figure, free it, explain it
 
 # Safely import FAQ
 try:
@@ -1564,7 +1567,7 @@ def create_total_protein_waterfall_plot_tp(
     ax.axhline(-fc_thresh, color="gray", linestyle="--", linewidth=0.9)
     #ax.set_title(f"Total Protein Waterfall ({metric} < {alpha_thr}, |log2FC| > {fc_thresh})", fontweight="bold")
     ax.set_xlabel("Protein", fontweight="bold")
-    ax.set_ylabel("log2 Fold-Change", fontweight="bold")
+    ax.set_ylabel("log$_2$ Fold-Change", fontweight="bold")
     ax.grid(False)
     ax.legend(frameon=False, fontsize=8, bbox_to_anchor=(1.02, 1), loc="upper left")
     for spine in ["top", "right"]:
@@ -1826,15 +1829,12 @@ def render_sidebar_controls():
     st.sidebar.markdown("**Upload Data**")
     file = st.sidebar.file_uploader("Upload proteome data (CSV or Excel)", type=["csv", "xlsx"])
 
-    with st.sidebar.expander("Download Example Dataset", expanded=False):
-        st.caption("Use this example file to see the required formatting and test the workflow.")
-        script_dir = Path(__file__).resolve().parent
-        example_path = script_dir / "assets" / "example" / "TP" / "Protein_abundance.csv"
+    # Example data, loaded in place rather than downloaded and re-uploaded.
+    # The file names live in example_data.py; that is the one file to edit.
+    with st.sidebar.expander("Example data", expanded=False):
+        example_data.render_loader("TP")
 
-        if example_path.exists():
-            add_download_button(example_path.read_bytes(), "Protein_abundance_example.csv", label="Download Protein_abundance.csv", key="save_ex_tp", mime="text/csv")
-        else:
-            st.info("Example dataset not found in assets directory.")
+    file = file or example_data.loaded(ss, "TP", "proteins")
 
     st.sidebar.divider()
     if st.sidebar.button(
@@ -2040,7 +2040,7 @@ def create_interactive_volcano_plot_tp(
         color="Sig",
         hover_data=[gene_col_name] if gene_col_name else [],
         color_discrete_map={"Significant": "#d62728", "NS": "#a9a9a9"},
-        labels={"log2FC": x_axis_label, "-log10(p)": f"-log10({metric})", "Sig": "Status"},
+        labels={"log2FC": x_axis_label, "-log10(p)": f"-log<sub>10</sub>({metric})", "Sig": "Status"},
     )
     fig.add_hline(y=-np.log10(alpha_thr), line_dash="dash", line_color="black")
     fig.add_vline(x=fc_thresh, line_dash="dash", line_color="black")
@@ -2438,6 +2438,34 @@ def add_hosted_safe_file_download_button(
         except Exception as e:
             st.error(f"Could not save {safe_name}: {e}")
     return False
+
+
+# The test names live in ge/diff_results_utility.py and are shared with the
+# other launchers. A copy of this app can be newer than that shared file, and
+# a missing name there used to stop the app at import with a NameError before
+# anything was drawn. The name is resolved here instead, falling back to its
+# text and then to a search, so an older shared file costs the preselection
+# and nothing else.
+_STUDENT_T_NAME = "Student's t-test (Independent, Equal Variance)"
+
+
+def _default_pairwise_test_index() -> int:
+    """Where Student's t sits in the shared list of tests, however it is named."""
+    wanted = globals().get("STUDENT_T", _STUDENT_T_NAME)
+    try:
+        return PAIRWISE_TESTS.index(wanted)
+    except ValueError:
+        pass
+    for position, name in enumerate(PAIRWISE_TESTS):
+        if "student" in str(name).lower():
+            return position
+    return 0
+
+
+def default_pairwise_test() -> str:
+    """The test this workbench preselects."""
+    return PAIRWISE_TESTS[_default_pairwise_test_index()]
+
 
 def main():
     init_session_state_defaults()
@@ -3519,7 +3547,7 @@ def main():
 
                 selected_pair = None
                 pairs = {}
-                specific_test = PAIRWISE_TESTS[0]
+                specific_test = PAIRWISE_TESTS[_default_pairwise_test_index()]
                 multigroup_test = MULTIGROUP_TESTS[0]
                 limma_all_groups = True
 
@@ -3538,7 +3566,8 @@ def main():
                             )
                         with col2:
                             specific_test = st.selectbox(
-                                "Select statistical test:", PAIRWISE_TESTS, key="stat_test",
+                                "Select statistical test:", PAIRWISE_TESTS,
+                                index=_default_pairwise_test_index(), key="stat_test",
                                 help="\n\n".join(f"**{_t}**: {TP_TEST_HELP.get(_t, '')}" for _t in PAIRWISE_TESTS)
                                      + "\n\nNot sure? Open **Which test should I use?** above.",
                             )
@@ -3796,7 +3825,7 @@ def main():
                                 key="volcano_plot_type_ui",
                                 help="Interactive uses Plotly for hover/zoom. Static uses Matplotlib and can be exported as PNG/SVG/PDF."
                             )
-                            metric_opts = ["q-value", "p-value"] if "q-value" in res.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in res.columns else ["p-value"]
                             ss["volcano_sig_col"] = st.radio(
                                 "Significance metric",
                                 metric_opts,
@@ -3857,7 +3886,7 @@ def main():
 
                         elif ss.get("show_waterfall", False):
                             st.markdown("**Waterfall Plot Options**")
-                            metric_opts = ["q-value", "p-value"] if "q-value" in res.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in res.columns else ["p-value"]
                             ss["waterfall_sig_col"] = st.radio(
                                 "Significance metric",
                                 metric_opts,
@@ -3896,7 +3925,7 @@ def main():
                                 key="ma_plot_type_ui",
                                 help="Interactive uses Plotly for hover/zoom. Static uses Matplotlib and can be exported as PNG/SVG/PDF."
                             )
-                            metric_opts = ["q-value", "p-value"] if "q-value" in res.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in res.columns else ["p-value"]
                             ss["ma_sig_col"] = st.radio("Significance metric", metric_opts, horizontal=True, key="ma_sig_metric_ui")
                             ss["ma_alpha_thr"] = st.slider(f"{ss['ma_sig_col']} cutoff", 0.0001, 0.2, 0.05, format="%.4f", key="ma_alpha_thr_ui")
                             ss["ma_fc_thresh"] = st.slider("|log2FC| threshold", 0.0, 4.0, 1.0, key="ma_fc_thresh_ui")
@@ -3913,7 +3942,7 @@ def main():
 
                         elif ss.get("show_heatmap", False):
                             st.markdown("**Heatmap Options**")
-                            metric_opts = ["q-value", "p-value"] if "q-value" in res.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in res.columns else ["p-value"]
                             ss["hm_sig_col"] = st.radio("Significance metric", metric_opts, horizontal=True)
                             ss["hm_alpha_thr"] = st.slider(f"{ss['hm_sig_col']} cutoff", 0.0001, 0.2, 0.05, format="%.4f")
                             if not is_anova:
@@ -3941,7 +3970,7 @@ def main():
 
                         elif ss.get("show_profile", False):
                             st.markdown("**Protein Profile Options**")
-                            metric_opts = ["q-value", "p-value"] if "q-value" in res.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in res.columns else ["p-value"]
                             ss["prof_sig_col"] = st.radio("Significance metric", metric_opts, horizontal=True)
                             ss["prof_alpha_thr"] = st.slider(f"{ss['prof_sig_col']} cutoff", 0.0001, 0.2, 0.05, format="%.4f")
                             if not is_anova:
@@ -4129,6 +4158,30 @@ def main():
                                     top_mode=ss.get("volcano_top_mode", "up-down"),
                                 )
                                 show_figure(static_volcano_fig, use_container_width=True)
+                                plot_help(
+                                    what_it_shows="Every protein, with the size of its change "
+                                                  "left to right and the strength of the evidence "
+                                                  "for it going up.",
+                                    how_it_is_made=[
+                                        "The fold change is the difference of the two groups' "
+                                        "means on the log2 scale, so it is a ratio.",
+                                        "The vertical axis is the significance value from the "
+                                        "test chosen in step 3, on a -log10 scale.",
+                                        "Colour is the call made by the two thresholds set beside "
+                                        "the plot.",
+                                    ],
+                                    formula="x = log2FC = mean(log2 group 2) - mean(log2 group 1)\n"
+                                            "y = -log10(metric)\n\n"
+                                            "significant if  metric <= alpha  AND  |log2FC| >= cutoff",
+                                    read_it_as="Far from the centre and high up is a large change "
+                                               "measured confidently. High but near the centre is "
+                                               "a small change measured very precisely, which is "
+                                               "often a housekeeping protein rather than a finding.",
+                                    caveat="If the q-value is selected, the vertical axis already "
+                                           "carries the multiple-testing correction; if the p-value "
+                                           "is selected, it does not, and with thousands of proteins "
+                                           "a p-value of 0.05 is expected hundreds of times by chance.",
+                                )
                                 ss["report_volcano_fig"] = static_volcano_fig
                                 add_figure_download_buttons_tp(
                                     static_volcano_fig,
@@ -4263,6 +4316,26 @@ def main():
                                     )
                                     show_figure(fig, use_container_width=True)
                                     ss["report_ma_fig"] = fig
+                                    plot_help(
+                                        what_it_shows="The same fold changes as the volcano, but "
+                                                      "plotted against how abundant each protein is, "
+                                                      "which is where normalization problems show up.",
+                                        how_it_is_made=[
+                                            "The horizontal axis is the mean log2 intensity of the "
+                                            "protein across both groups.",
+                                            "The vertical axis is the log2 fold change between them.",
+                                        ],
+                                        formula="x = A = mean(log2 intensity over all samples)\n"
+                                                "y = M = log2FC between the two groups",
+                                        read_it_as="The cloud should sit flat on zero across the whole "
+                                                   "intensity range. A cloud that tilts or curves at the "
+                                                   "low-abundance end means the fold changes depend on "
+                                                   "abundance, which is a normalization problem rather "
+                                                   "than biology.",
+                                        caveat="Low-abundance proteins have wider scatter here for "
+                                               "measurement reasons alone, so the fan shape at the left "
+                                               "is expected and is not itself a fault.",
+                                    )
                                     add_figure_download_buttons_tp(fig, "ma_plot", "ma_static", include_pdf=True)
                             else:
                                 st.warning("Insufficient mean columns found for MA Plot.")
@@ -4371,6 +4444,25 @@ def main():
                             )
 
                             show_figure(fig.fig)
+                            plot_help(
+                                what_it_shows="The selected proteins across every sample, with "
+                                              "samples and proteins reordered so similar ones sit "
+                                              "together.",
+                                how_it_is_made=[
+                                    "Each protein's row is turned into a z-score, so the colour "
+                                    "shows how far that sample sits from that protein's own mean, "
+                                    "not how abundant the protein is.",
+                                    "Rows and columns are clustered and the dendrograms show the "
+                                    "order they produced.",
+                                ],
+                                formula="z = (value - mean of that protein) / sd of that protein",
+                                read_it_as="Samples of the same group clustering together is the "
+                                           "result agreeing with the design. Samples clustering by "
+                                           "run order or batch instead is a warning.",
+                                caveat="Z-scoring forces every row to the same colour range, so a "
+                                       "protein that barely moved looks as striking as one that "
+                                       "moved a great deal. Read sizes off the volcano, not here.",
+                            )
 
                             ss["report_heatmap_fig"] = fig.fig
                             add_plot_download_buttons(fig.fig, "differential_heatmap")

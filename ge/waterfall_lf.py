@@ -230,7 +230,7 @@ def ge_lf_create_combined_waterfall_png_svg(
     ax.axhline(fc_thr, color="gray", linestyle="--", linewidth=0.9)
     ax.axhline(-fc_thr, color="gray", linestyle="--", linewidth=0.9)
     ax.set_xlabel("Glycopeptide", fontweight="bold")
-    ax.set_ylabel("log2 Fold-Change", fontweight="bold")
+    ax.set_ylabel("log$_2$ Fold-Change", fontweight="bold")
     ax.grid(False)
     ax.legend(frameon=False, fontsize=8, bbox_to_anchor=(1.02, 1), loc="upper left")
 
@@ -474,7 +474,7 @@ def render_ge_lf_structural_waterfall(
         fig_wfl.update_traces(marker=dict(size=5, opacity=0.85))
         fig_wfl.update_layout(
             xaxis_title="Glycopeptide",
-            yaxis_title="log2 Fold-Change",
+            yaxis_title="log<sub>2</sub> Fold-Change",
             xaxis=dict(showgrid=False, showline=True, linewidth=2, linecolor="black", mirror=True, ticks="outside"),
             yaxis=dict(showgrid=False, showline=True, linewidth=2, linecolor="black", mirror=True, ticks="outside"),
             legend=dict(title="Status", orientation="v", yanchor="top", y=1, xanchor="left", x=1.12),

@@ -540,7 +540,7 @@ def create_static_volcano_plot_common(
 
     if show_title:
         ax.set_title(
-            f"Volcano Plot ({metric} < {alpha_thr}, |log2FC| > {fc_thresh})",
+            f"Volcano Plot ({metric} < {alpha_thr}, |log$_2$FC| > {fc_thresh})",
             fontsize=figure_style.PANEL_TITLE,
             fontweight="bold",
         )
@@ -586,7 +586,7 @@ def create_interactive_volcano_plot_common(
     plot_df["Sig"] = np.where(sig_mask, "Significant", "NS")
 
     x_axis_label = f"log<sub>2</sub> fold-change ({test_label}/{control_label})"
-    y_axis_label = f"-log10({metric})"
+    y_axis_label = f"-log<sub>10</sub>({metric})"
 
     fig = px.scatter(
         plot_df,

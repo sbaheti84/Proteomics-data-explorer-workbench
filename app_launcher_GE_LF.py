@@ -45,6 +45,7 @@ except Exception:
 # --- Externalized Module Imports ---
 from ge.ui_utility import *
 from ge.data_prep_utility import *
+import example_data  # where the bundled example files live
 from ge.diff_results_utility import *
 from ge.qc_utils import *
 from ge.misc_utility import *
@@ -70,7 +71,10 @@ Image.MAX_IMAGE_PIXELS = 500_000_000  # safety
 
 # Enforce no background grids globally
 plt.rcParams['axes.grid'] = False
-sns.set_style("ticks", {"axes.grid": False})
+# One definition of the figure defaults, applied last so that a seaborn
+# style imported by another module cannot replace the font list.
+import figure_style
+figure_style.apply_global_style()
 
 # =============================================================================
 # DESKTOP-SAFE FILE SAVE HELPERS
@@ -339,7 +343,7 @@ ss.setdefault("misc_user_df_valid", False)
 ss.setdefault("tool_usage", {})
 
 # Standardized report keys shared with ge.report_utility
-ss.setdefault("waterfall_sig_col", "q-value")
+ss.setdefault("waterfall_sig_col", "p-value")
 ss.setdefault("waterfall_alpha", 0.05)
 ss.setdefault("waterfall_logfc", 1.0)
 ss.setdefault("waterfall_topn", 5)
@@ -1521,7 +1525,7 @@ def _create_lf_waterfall_report_fig(
     if diff_df is None or diff_df.empty or "log2FC" not in diff_df.columns:
         return None
 
-    metric_col = sig_col if sig_col in diff_df.columns else ("q-value" if "q-value" in diff_df.columns else "p-value")
+    metric_col = sig_col if sig_col in diff_df.columns else ("p-value")
     if metric_col not in diff_df.columns:
         return None
 
@@ -1595,7 +1599,7 @@ def _create_lf_waterfall_report_fig(
         fontweight="bold",
     )
     ax.set_xlabel("Glycopeptide Rank", fontweight="bold")
-    ax.set_ylabel("log2 Fold-Change", fontweight="bold")
+    ax.set_ylabel("log$_2$ Fold-Change", fontweight="bold")
     ax.grid(False)
     ax.legend(frameon=False, fontsize=8, bbox_to_anchor=(1.02, 1), loc="upper left")
 
@@ -1612,7 +1616,7 @@ def _prepare_lfq_report_figures_for_export():
         if ss.get("report_waterfall_fig") is None:
             ss["report_waterfall_fig"] = _create_lf_waterfall_report_fig(
                 diff_df=diff_df,
-                sig_col=ss.get("lfq_wfl_sig_col", "q-value" if "q-value" in diff_df.columns else "p-value"),
+                sig_col=ss.get("lfq_wfl_sig_col", "p-value"),
                 alpha_thr=ss.get("lfq_wfl_alpha", 0.05),
                 fc_thr=ss.get("lfq_wfl_fc", 1.0),
                 top_n=ss.get("lfq_wfl_topn", 5),
@@ -1805,6 +1809,34 @@ def add_hosted_safe_file_download_button(label, data, file_name, key, use_contai
             st.error(f"Could not save {safe_name}: {e}")
     return False
 
+
+# The test names live in ge/diff_results_utility.py and are shared with the
+# other launchers. A copy of this app can be newer than that shared file, and
+# a missing name there used to stop the app at import with a NameError before
+# anything was drawn. The name is resolved here instead, falling back to its
+# text and then to a search, so an older shared file costs the preselection
+# and nothing else.
+_STUDENT_T_NAME = "Student's t-test (Independent, Equal Variance)"
+
+
+def _default_pairwise_test_index() -> int:
+    """Where Student's t sits in the shared list of tests, however it is named."""
+    wanted = globals().get("STUDENT_T", _STUDENT_T_NAME)
+    try:
+        return PAIRWISE_TESTS.index(wanted)
+    except ValueError:
+        pass
+    for position, name in enumerate(PAIRWISE_TESTS):
+        if "student" in str(name).lower():
+            return position
+    return 0
+
+
+def default_pairwise_test() -> str:
+    """The test this workbench preselects."""
+    return PAIRWISE_TESTS[_default_pairwise_test_index()]
+
+
 def main():
     init_session_state_defaults()
 
@@ -1827,6 +1859,7 @@ def main():
             key="pglyco_lfq", 
             help=pglyco_help
         )
+        pglyco_upload = pglyco_upload or example_data.loaded(ss, "GELF", "pglyco")
         merge_disabled = not pglyco_upload
         new_sig = _make_upload_sig(pglyco_upload)
     else:
@@ -1838,32 +1871,14 @@ def main():
             key="msf_lfq", 
             help=msf_help
         )
+        msfragger_uploads = msfragger_uploads or example_data.loaded(ss, "GELF", "runs")
         merge_disabled = len(msfragger_uploads) == 0 if msfragger_uploads else True
         new_sig = tuple((f.name, f.size) for f in msfragger_uploads) if msfragger_uploads else None
 
-    with st.sidebar.expander("Download Example Datasets", expanded=False):
-        st.caption("Use these example files to see the required formatting and test the LFQ workflow.")
-        script_dir = Path(__file__).resolve().parent
-        example_pglyco_lfq = script_dir / "assets" / "example" / "GELF" / "pGlycoDB.csv"
-        example_msf1 = script_dir / "assets" / "example" / "GELF" / "MSFragger_sample1.tsv"
-        example_msf2 = script_dir / "assets" / "example" / "GELF" / "MSFragger_sample2.tsv"
-
-        st.markdown("**pGlyco (LFQ)**")
-        if example_pglyco_lfq.exists():
-            add_download_button(example_pglyco_lfq.read_bytes(), "pGlycoDB_LFQ_example.csv", label="Download pGlycoDB.csv", key="save_ex_pglyco_lfq", mime="text/csv")
-
-        st.markdown("<div style='padding-top: 10px;'></div>", unsafe_allow_html=True)
-
-        st.markdown("**MSFragger (LFQ)**")
-        col1, col2 = st.columns(2)
-
-        if example_msf1.exists():
-            with col1:
-                add_download_button(example_msf1.read_bytes(), "MSFragger_sample1.tsv", label="Download Sample 1", key="save_ex_msf1", mime="text/tab-separated-values")
-
-        if example_msf2.exists():
-            with col2:
-                add_download_button(example_msf2.read_bytes(), "MSFragger_sample2.tsv", label="Download Sample 2", key="save_ex_msf2", mime="text/tab-separated-values")
+    # Example data, loaded in place rather than downloaded and re-uploaded.
+    # The file names live in example_data.py; that is the one file to edit.
+    with st.sidebar.expander("Example data", expanded=False):
+        example_data.render_loader("GELF")
 
     if st.sidebar.button(
         "Reset session",
@@ -2911,7 +2926,7 @@ def main():
                                         ss["merged_df"]))
                     _fig = ge_norm_boxplot_figure(
                         _filtered_raw, None, _proc_cols, fmt=fmt, group_of=_group_of,
-                        palette=ss.get("pca_palette") or None, panels=_panels, ylabel="log2 intensity",
+                        palette=ss.get("pca_palette") or None, panels=_panels, ylabel="log$_2$ intensity",
                     )
                     show_figure(_fig)
                     plt.close(_fig)  # still saved for the report
@@ -3383,7 +3398,7 @@ def main():
 
                         selected_pair = None
                         pairs = {}
-                        specific_test = PAIRWISE_TESTS[0]
+                        specific_test = PAIRWISE_TESTS[_default_pairwise_test_index()]
                         multigroup_test = MULTIGROUP_TESTS[0]
                         limma_all_groups = True
 
@@ -3408,6 +3423,7 @@ def main():
                                     specific_test = st.selectbox(
                                         "Select statistical test:",
                                         PAIRWISE_TESTS,
+                                        index=_default_pairwise_test_index(),
                                         key="stat_test",
                                         help="\n\n".join(f"**{_t}**: {TEST_HELP.get(_t, '')}" for _t in PAIRWISE_TESTS)
                                              + "\n\nNot sure? Open **Which test should I use?** above.",
@@ -3630,7 +3646,7 @@ def main():
                             with col1:
                                 sig_metric = st.selectbox(
                                     "Significance Metric", 
-                                    ["q-value", "p-value"] if "q-value" in diff_df.columns else ["p-value"], 
+                                    ["p-value", "q-value"] if "q-value" in diff_df.columns else ["p-value"], 
                                     key="filter_metric",
                                     help="q-value (false discovery rate) is recommended. Raw p-values give many false hits when thousands of glycoforms are tested."
                                 )
@@ -3766,7 +3782,7 @@ def main():
 
                         elif ss.get("show_waterfall", False):
                             st.markdown("**Waterfall options**")
-                            metric_opts = [c for c in ["q-value", "p-value"] if c in diffexp_df.columns]
+                            metric_opts = [c for c in ["p-value", "q-value"] if c in diffexp_df.columns]
                             if not metric_opts:
                                 metric_opts = ["p-value"]
                             wfl_sig_col = st.radio("Significance metric", metric_opts, key="lfq_wfl_sig_col", horizontal=True)
@@ -3878,7 +3894,7 @@ def main():
                                 help="Glycan class: high-mannose, paucimannose, complex/hybrid. "
                                      "Sialylation / fucosylation: read from the H N A F composition.",
                             )
-                            gcb_metric_opts = ["q-value", "p-value"] if "q-value" in diffexp_df.columns else ["p-value"]
+                            gcb_metric_opts = ["p-value", "q-value"] if "q-value" in diffexp_df.columns else ["p-value"]
                             st.radio("Significance metric", gcb_metric_opts, key="gcb_sig_col", horizontal=True)
                             st.number_input("Cutoff (<)", value=0.05, min_value=0.0001, max_value=1.0,
                                             step=0.01, format="%.4f", key="gcb_alpha")
@@ -3888,7 +3904,7 @@ def main():
 
                         elif ss.get("show_lollipop", False):
                             st.markdown("**Lollipop plot options**")                            
-                            metric_opts = ["q-value", "p-value"] if "q-value" in diffexp_df.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in diffexp_df.columns else ["p-value"]
                             ss["lollipop_sig_col"] = st.radio("Significance metric", metric_opts, key="lollipop_sig_col_ui", horizontal=True)
                             ss["lollipop_show_legend"] = st.checkbox("Distinguish glycans with shapes and legend", value=False, key="lollipop_legend_ui") 
                             
@@ -4082,7 +4098,7 @@ def main():
                         render_glycan_class_breakdown(
                             plot_df=diffexp_df,
                             is_anova=is_anova,
-                            sig_col=ss.get("gcb_sig_col", "q-value" if "q-value" in diffexp_df.columns else "p-value"),
+                            sig_col=ss.get("gcb_sig_col", "p-value"),
                             alpha=float(ss.get("gcb_alpha", 0.05)),
                             fc_thr=float(ss.get("gcb_fc", 1.0)),
                             group_by=ss.get("gcb_group_by", "Glycan class"),
@@ -4096,7 +4112,7 @@ def main():
                         elif len(genes) != 1 or genes[0] == "-- Select a gene --":
                             st.error("Please select a valid Gene ID.")
                         else:
-                            sig_metric = ss.get("lollipop_sig_col", "q-value")
+                            sig_metric = ss.get("lollipop_sig_col", "p-value")
                             required = {"Genes", "Peptide", "ProSites", "Glycan", sig_metric}
                             missing = [c for c in required if c not in diffexp_df.columns]
                             
@@ -4118,7 +4134,7 @@ def main():
                     if is_anova:
                         st.info("Waterfall plot is only available for pairwise results with log2FC.")
                     else:
-                        wfl_sig_col = ss.get("lfq_wfl_sig_col", "q-value" if "q-value" in diffexp_df.columns else "p-value")
+                        wfl_sig_col = ss.get("lfq_wfl_sig_col", "p-value")
                         wfl_alpha_thr = ss.get("lfq_wfl_alpha", 0.05)
                         wfl_fc_thr = ss.get("lfq_wfl_fc", 1.0)
                         wfl_top_n = ss.get("lfq_wfl_topn", 5)

@@ -28,6 +28,7 @@ from PIL import Image
 # --- Externalized Module Imports ---
 from ge.ui_utility import *
 from ge.data_prep_utility import *
+import example_data  # where the bundled example files live
 from ge.diff_results_utility import *
 from ge.qc_utils import *
 from ge.misc_utility import *
@@ -112,13 +113,50 @@ ss.setdefault("misc_user_df_valid", False)
 ss.setdefault("tool_usage", {})
 
 # Standardized report keys shared with ge.report_utility
-ss.setdefault("waterfall_sig_col", "q-value")
+ss.setdefault("waterfall_sig_col", "p-value")
 ss.setdefault("waterfall_alpha", 0.05)
 ss.setdefault("waterfall_logfc", 1.0)
 ss.setdefault("waterfall_topn", 5)
 
 # Test names, defaults and descriptions (LIMMA_T, PAIRWISE_TESTS, TEST_HELP, ...)
 # live in ge/diff_results_utility.py and are shared with the label-free app.
+
+# Which test this app preselects. The list of tests is shared with three other
+# apps, so the choice is made here rather than by reordering that list, which
+# would move the default in all of them. Any test in the list can still be
+# picked; this only decides what is selected before anyone picks.
+# The test names live in ge/diff_results_utility.py and are shared with the
+# other launchers. A copy of this app can be newer than that shared file, and
+# a missing name there used to stop the app at import with a NameError before
+# anything was drawn. The name is resolved here instead, falling back to its
+# text and then to a search, so an older shared file costs the preselection
+# and nothing else.
+_STUDENT_T_NAME = "Student's t-test (Independent, Equal Variance)"
+
+
+def _default_pairwise_test_index() -> int:
+    """Where Student's t sits in the shared list of tests, however it is named."""
+    wanted = globals().get("STUDENT_T", _STUDENT_T_NAME)
+    try:
+        return PAIRWISE_TESTS.index(wanted)
+    except ValueError:
+        pass
+    for position, name in enumerate(PAIRWISE_TESTS):
+        if "student" in str(name).lower():
+            return position
+    return 0
+
+
+def default_pairwise_test() -> str:
+    """The test this workbench preselects."""
+    return PAIRWISE_TESTS[_default_pairwise_test_index()]
+
+GE_DEFAULT_PAIRWISE_TEST = default_pairwise_test()
+
+
+def _ge_default_test_index() -> int:
+    """Kept under its old name; the resolver above does the work."""
+    return _default_pairwise_test_index()
 
 
 
@@ -914,6 +952,8 @@ def main():
             help=pd_help
         )
 
+        pglyco_upload = pglyco_upload or example_data.loaded(ss, "GE", "pglyco")
+        pd_upload = pd_upload or example_data.loaded(ss, "GE", "pd")
         merge_disabled = not (pglyco_upload and pd_upload)
         new_sig = _make_upload_sig(pglyco_upload, pd_upload)
     else:
@@ -942,58 +982,17 @@ def main():
             help=pep_help
         )
 
+        psm_upload = psm_upload or example_data.loaded(ss, "GE", "psm")
+        pep_upload = pep_upload or example_data.loaded(ss, "GE", "peptide")
         merge_disabled = not (psm_upload and pep_upload)
         new_sig = _make_upload_sig(psm_upload, pep_upload)
 
-    with st.sidebar.expander("Download Example Datasets", expanded=False):
-        st.caption("Use these 10-row example files to see the required formatting and test the workflow.")
-
-        script_dir = Path(__file__).resolve().parent
-        example_dir = script_dir / "assets" / "example" / "GE"
-
-        example_pglyco_path = example_dir / "pGlycoDB.csv"
-        example_pd_path     = example_dir / "PD.csv"
-        example_psm         = example_dir / "MSFragger_psm.tsv"
-        example_pep         = example_dir / "MSFragger_pep.tsv"
-
-        if pipeline_choice == "pGlyco + Proteome Discoverer":
-            st.markdown("**pGlyco + Proteome Discoverer examples**")
-            col1, col2 = st.columns(2)
-
-            if example_pglyco_path.exists():
-                with col1:
-                    add_download_button(example_pglyco_path.read_bytes(), "pGlycoDB.csv", label="Download pGlycoDB", key=f"save_ex_pglyco_{pipeline_choice}", mime="text/csv")
-
-            if example_pd_path.exists():
-                with col2:
-                    add_download_button(example_pd_path.read_bytes(), "PD.csv", label="Download PD.csv", key=f"save_ex_pd_{pipeline_choice}", mime="text/csv")
-
-        elif pipeline_choice == "MSFragger (TMT)":
-            st.markdown("**MSFragger TMT examples**")
-            col1, col2 = st.columns(2)
-
-            if example_psm.exists():
-                with col1:
-                    add_download_button(example_psm.read_bytes(), "MSFragger_psm.tsv", label="Download psm.tsv", key=f"save_ex_psm_{pipeline_choice}", mime="text/tab-separated-values")
-
-            if example_pep.exists():
-                with col2:
-                    add_download_button(example_pep.read_bytes(), "MSFragger_pep.tsv", label="Download peptide.tsv", key=f"save_ex_pep_{pipeline_choice}", mime="text/tab-separated-values")
-
-        # Also offer the other pipeline's examples (not the same files twice).
-        if pipeline_choice != "MSFragger (TMT)":
-            st.markdown("<div style='padding-top: 10px;'></div>", unsafe_allow_html=True)
-
-            st.markdown("**MSFragger (TMT)**")
-            col3, col4 = st.columns(2)
-
-            if example_psm.exists():
-                with col3:
-                    add_download_button(example_psm.read_bytes(), "MSFragger_psm.tsv", label="Download psm.tsv", key="save_ex_psm_general", mime="text/tab-separated-values")
-
-            if example_pep.exists():
-                with col4:
-                    add_download_button(example_pep.read_bytes(), "MSFragger_pep.tsv", label="Download peptide.tsv", key="save_ex_pep_general", mime="text/tab-separated-values")
+    # Example data. It used to be offered as downloads, so trying the app
+    # meant saving four files and uploading them straight back. It loads in
+    # place now. Which files, and under which names, is in example_data.py:
+    # that is the one file to edit when an example is renamed.
+    with st.sidebar.expander("Example data", expanded=False):
+        example_data.render_loader("GE")
 
     if st.sidebar.button(
         "Reset session",
@@ -2130,18 +2129,32 @@ def main():
 
                         with st.expander("Which test should I use?", icon=":material/help:"):
                             st.markdown(
+                                "**Student's t-test is selected by default**, because it is the test most "
+                                "upstream pipelines report, so a result here can be compared with one from "
+                                "there without the test itself being a difference. Any test below can be "
+                                "picked instead, and the table says when another one is the better choice.\n\n"
                                 "| Your design | Suggested test |\n"
                                 "|---|---|\n"
                                 "| 2 groups, independent samples, 3-6 replicates (typical TMT) | **limma moderated t-test** |\n"
                                 "| 2 groups, independent samples, 8+ replicates | Welch's t-test or limma |\n"
+                                "| 2 groups, to match a result from another pipeline | Student's t-test |\n"
+                                "| Groups with clearly different spread | Welch's t-test |\n"
                                 "| Same subjects measured twice (matched channels) | Paired t-test |\n"
                                 "| 3 groups | **limma moderated F-test** (default), then read the pairwise q-values |\n\n"
-                                "**Why limma?** With few replicates, each glycoform's variance is estimated from only "
-                                "a handful of values, so ordinary t-tests produce many false hits (tiny variance by "
-                                "chance) and miss real ones. limma shrinks each variance towards the typical variance "
-                                "of all glycoforms, which makes the test both more reliable and more powerful.\n\n"
+                                "**Why limma is still suggested for small designs:** with few replicates, each "
+                                "glycoform's variance is estimated from only a handful of values, so ordinary "
+                                "t-tests produce many false hits (tiny variance by chance) and miss real ones. "
+                                "limma shrinks each variance towards the typical variance of all glycoforms, "
+                                "which makes the test both more reliable and more powerful. With 3 to 6 "
+                                "replicates per group that difference is large, so it is worth running both "
+                                "and saying in the methods which one the reported numbers come from.\n\n"
+                                "**What Student's assumes:** that both groups have a similar spread. Where one "
+                                "group is clearly more variable than the other, Welch's t-test is the same test "
+                                "without that assumption and is the safer choice.\n\n"
                                 "**Scale:** limma works on log2 abundances (zeros are treated as missing). The other "
-                                "tests run on raw abundances, so their p-values and log2FC can differ from limma's.\n\n"
+                                "tests run on raw abundances, so their p-values and log2FC can differ from limma's. "
+                                "The same feature can be significant under one and not the other, and neither "
+                                "number is wrong; they answer the question on different scales.\n\n"
                                 "**q-value** is the Benjamini-Hochberg adjusted p-value (false discovery rate). "
                                 "q < 0.05 means about 5% of the features you call significant are expected to be false."
                             )
@@ -2178,7 +2191,11 @@ def main():
 
                         selected_pair = None
                         pairs = {}
-                        specific_test = PAIRWISE_TESTS[0]
+                        # Student's t-test is this app's default, matching the test the
+                        # upstream pipeline reports, so a result here can be compared
+                        # with one from there without the test being a difference too.
+                        # The three-group default is unchanged.
+                        specific_test = GE_DEFAULT_PAIRWISE_TEST
                         multigroup_test = MULTIGROUP_TESTS[0]
                         limma_all_groups = True
 
@@ -2204,6 +2221,7 @@ def main():
                                     specific_test = st.selectbox(
                                         "Select statistical test:",
                                         PAIRWISE_TESTS,
+                                        index=_ge_default_test_index(),
                                         key="stat_test",
                                         help="\n\n".join(f"**{_t}**: {TEST_HELP.get(_t, '')}" for _t in PAIRWISE_TESTS)
                                              + "\n\nNot sure? Open **Which test should I use?** above.",
@@ -2395,7 +2413,7 @@ def main():
 
                             col1, col2 = st.columns(2)
                             with col1:
-                                metric_opts = ["q-value", "p-value"] if "q-value" in diff_df.columns else ["p-value"]
+                                metric_opts = ["p-value", "q-value"] if "q-value" in diff_df.columns else ["p-value"]
                                 sig_metric = st.selectbox(
                                     "Significance Metric",
                                     metric_opts,
@@ -2582,7 +2600,7 @@ def main():
 
                         if ss.get("show_waterfall", False):
                             st.markdown("**Waterfall plot options**")
-                            metric_opts = ["q-value", "p-value"] if "q-value" in plot_df.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in plot_df.columns else ["p-value"]
 
                             wfl_sig_col = st.radio(
                                 "Significance metric",
@@ -2743,7 +2761,7 @@ def main():
                                 help="Glycan class: high-mannose, paucimannose, complex/hybrid. "
                                      "Sialylation / fucosylation: read from the H N A F composition.",
                             )
-                            gcb_metric_opts = ["q-value", "p-value"] if "q-value" in plot_df.columns else ["p-value"]
+                            gcb_metric_opts = ["p-value", "q-value"] if "q-value" in plot_df.columns else ["p-value"]
                             st.radio("Significance metric", gcb_metric_opts, key="gcb_sig_col", horizontal=True)
                             st.number_input("Cutoff (<)", value=0.05, min_value=0.0001, max_value=1.0,
                                             step=0.01, format="%.4f", key="gcb_alpha")
@@ -2754,7 +2772,7 @@ def main():
                         if ss.get("show_lollipop", False):
                             st.markdown("**Lollipop plot options**")
 
-                            metric_opts = ["q-value", "p-value"] if "q-value" in plot_df.columns else ["p-value"]
+                            metric_opts = ["p-value", "q-value"] if "q-value" in plot_df.columns else ["p-value"]
                             ss["lollipop_sig_col"] = st.radio(
                                 "Significance metric",
                                 metric_opts,
@@ -2949,7 +2967,7 @@ def main():
                         render_glycan_class_breakdown(
                             plot_df=plot_df,
                             is_anova=is_anova,
-                            sig_col=ss.get("gcb_sig_col", "q-value" if "q-value" in plot_df.columns else "p-value"),
+                            sig_col=ss.get("gcb_sig_col", "p-value"),
                             alpha=float(ss.get("gcb_alpha", 0.05)),
                             fc_thr=float(ss.get("gcb_fc", 1.0)),
                             group_by=ss.get("gcb_group_by", "Glycan class"),
@@ -2963,7 +2981,7 @@ def main():
                         elif len(genes) != 1 or genes[0] == "-- Select a gene --":
                             st.error("Please select a valid Gene ID.")
                         else:
-                            sig_metric = ss.get("lollipop_sig_col", "q-value")
+                            sig_metric = ss.get("lollipop_sig_col", "p-value")
                             required = {"Genes", "Peptide", "ProSites", "Glycan", sig_metric}
                             missing = [c for c in required if c not in plot_df.columns]
 
@@ -2991,7 +3009,7 @@ def main():
                         render_ge_structural_waterfall(
                             plot_df=plot_df,
                             glycan_image_dir=glycan_image_dir,
-                            sig_col=ss.get("wfl_sig_col", "q-value" if "q-value" in plot_df.columns else "p-value"),
+                            sig_col=ss.get("wfl_sig_col", "p-value"),
                             alpha_thr=ss.get("wfl_alpha_thr", 0.05),
                             log2fc_thr=ss.get("wfl_log2fc_thr", 1.0),
                             top_n=ss.get("wfl_top_n", 5),

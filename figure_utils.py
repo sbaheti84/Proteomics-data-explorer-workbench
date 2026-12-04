@@ -30,7 +30,23 @@ it afterwards. Only the pyplot registry entry goes away.
 
 from __future__ import annotations
 
+import logging
+
 import matplotlib
+
+# fontTools reads the font files Matplotlib embeds when a figure is saved as a
+# PDF or PS, and complains about two harmless things in some system fonts: a
+# few spare bytes at the end of the font's name table, and a creation date too
+# small to be the format's own kind of timestamp. Neither says anything about
+# the data or the figure. Set here as well as in app.py so a launcher started
+# on its own is as quiet as one started from the hub. Errors still get through.
+logging.getLogger("fontTools").setLevel(logging.ERROR)
+
+# Matplotlib reports that it cannot find a bold cut of its maths fonts and
+# falls back to the regular one. That is the right fallback and there is no
+# bold cut to install, so the line is noise: it fires once per face per
+# figure that contains a subscript, which is most of them.
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
 # The app renders plots to an image buffer and never opens a window, so use the
 # non-interactive backend. This keeps GUI toolkits from being loaded, which
@@ -49,6 +65,7 @@ __all__ = [
     "close_figure",
     "close_all_figures",
     "open_figure_count",
+    "plot_help",
 ]
 
 # Streamlit still accepts use_container_width but prints a deprecation notice on
@@ -142,3 +159,58 @@ def open_figure_count() -> int:
         return len(_pylab_helpers.Gcf.figs)
     except Exception:
         return -1
+
+
+def plot_help(what_it_shows: str,
+              how_it_is_made=None,
+              formula=None,
+              read_it_as: str = None,
+              caveat: str = None,
+              title: str = "How this is made",
+              expanded: bool = False,
+              key: str = None):
+    """
+    A folded note under a plot saying what it is and how it was worked out.
+
+    Every plot in these apps is the end of a calculation, and until now the
+    calculation lived only in the code. Someone reading a figure in a meeting
+    could not say what the number on the axis was, and someone writing a
+    methods section had to come and ask. This puts it under the plot, folded
+    away so it costs nothing to the person who already knows.
+
+    Pass what you have. Anything left out is simply not drawn:
+
+      what_it_shows   one or two sentences, in words, no symbols
+      how_it_is_made  the steps, as a list of strings or one string
+      formula         the arithmetic, shown as code so it can be copied
+      read_it_as      what a reader should conclude from a given shape
+      caveat          what the plot cannot tell them, where that matters
+
+    Nothing here is computed: it is written by the call site, which is the
+    only place that knows what was actually done.
+    """
+    import streamlit as st
+
+    with st.expander(title, expanded=expanded):
+        if what_it_shows:
+            st.markdown(f"**What it shows.** {what_it_shows}")
+
+        if how_it_is_made:
+            steps = ([how_it_is_made] if isinstance(how_it_is_made, str)
+                     else list(how_it_is_made))
+            st.markdown("**How it is worked out.**")
+            if len(steps) == 1:
+                st.markdown(steps[0])
+            else:
+                for number, step in enumerate(steps, start=1):
+                    st.markdown(f"{number}. {step}")
+
+        if formula:
+            st.markdown("**Formula.**")
+            st.code(formula.strip("\n"), language="text")
+
+        if read_it_as:
+            st.markdown(f"**Reading it.** {read_it_as}")
+
+        if caveat:
+            st.markdown(f"**What it cannot tell you.** {caveat}")
