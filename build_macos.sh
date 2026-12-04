@@ -160,3 +160,4 @@ ln -s "../Resources/R_library" "$APP/Contents/Frameworks/R_library"
 
 echo "Build complete."
 echo "Output: dist/$APP_NAME.app"
+

@@ -153,3 +153,5 @@ if ($LASTEXITCODE -ne 0) { throw "slim_bundle.py failed with exit code $LASTEXIT
 
 Write-Host "Build complete."
 Write-Host "Output folder: dist\$APP_NAME"
+
+
