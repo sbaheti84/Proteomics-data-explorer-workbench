@@ -4750,8 +4750,19 @@ def render_site_abundance_boxplots(glyco_sub, prot_sub, g_int_cols, p_int_cols,
                               "the sequence itself, so read it as the released peptide "
                               "rather than an unoccupied site.")
         else:
-            naked_note = ("No unglycosylated form of this backbone was identified in the "
-                          "peptide file, which is common at an occupied site.")
+            # Say what was searched for. "Not found" on its own cannot be told
+            # apart from a matching fault, and the difference decides whether
+            # to look at the data or at the app.
+            tried = []
+            for backbone in dict.fromkeys(b for b in backbones if b):
+                for candidate, rule in occupancy.sequence_variants(backbone):
+                    tried.append(f"`{candidate}` ({rule})")
+            naked_note = (
+                "No unglycosylated form of this backbone was found in the peptide "
+                f"file, which is common at an occupied site. Searched "
+                f"{len(aggregated):,} peptides for: " + ", ".join(tried[:6])
+                + (" and others." if len(tried) > 6 else ".")
+            )
 
     tracks = {k: v for k, v in tracks.items() if v}
     if not tracks:
@@ -4920,8 +4931,17 @@ def build_site_boxplot_figure(tracks, order, groups, as_percent, title):
                   frameon=False, fontsize=figure_style.LEGEND, loc="upper left",
                   bbox_to_anchor=(1.01, 1.0))
 
+    # Wrapped, not tilted. A track called "Glycopeptides at site (sum of 14
+    # glycoforms)" next to "Unglycosylated peptide" ran straight into it, and
+    # tilting them would break the flat x labels every other box plot here has.
+    import textwrap
+
+    width = max(14, int(46 / max(1, len(tick_labels))))
+    wrapped = ["\n".join(textwrap.wrap(str(t), width=width, break_long_words=False))
+               for t in tick_labels]
+
     ax.set_xticks(ticks)
-    ax.set_xticklabels(tick_labels, fontsize=figure_style.AXIS_LABEL,
+    ax.set_xticklabels(wrapped, fontsize=figure_style.AXIS_LABEL,
                        fontweight=figure_style.LABEL_WEIGHT)
     ax.set_xlim(-group_span, (len(order) - 1) * track_span + len(groups) * group_span)
     ax.set_ylabel("Relative abundance (%)" if as_percent else "Abundance")
@@ -6196,8 +6216,18 @@ def main():
                                 "is calculated for each glycopeptide row."
                             )
 
-                            fig_pep, ax_pep = plt.subplots(figsize=(10.5, max(4.0, 0.46 * len(pe))))
-                            y = np.arange(len(pe))
+                            # Height follows the number of rows, with a small
+                            # floor, plus a fixed strip at the bottom for the
+                            # key. At a fixed 4 inches a single collapsed row
+                            # sat alone in the middle of an empty band, and an
+                            # offset measured against the axes put the key on
+                            # top of the x label whenever the axes were short.
+                            n_rows = len(pe)
+                            legend_inches = 1.15
+                            plot_inches = max(1.4, 0.46 * n_rows + 1.3)
+                            fig_pep, ax_pep = plt.subplots(
+                                figsize=(12.0, plot_inches + legend_inches))
+                            y = np.arange(n_rows)
 
                             # Shaded non-effect zone and threshold guides
                             ax_pep.axvspan(-glyco_lfc_thr, glyco_lfc_thr, color="#f2f2f2", alpha=0.9, zorder=0)
@@ -6274,15 +6304,35 @@ def main():
                                 Line2D([0], [0], color="#444", lw=1.2, ls=":", label="± log2FC cutoff"),
                                 Patch(facecolor="#f2f2f2", edgecolor="none", label="Below FC cutoff"),
                             ]
-                            ax_pep.legend(
+                            # Under the plot, not beside it. These rows carry a
+                            # peptide, a site and a glycan, so the y labels are
+                            # long; with an eight-entry key on the right as well
+                            # there was almost no width left for the data, and a
+                            # single collapsed row came out as a sliver.
+                            fig_pep.legend(
                                 handles=legend_handles,
                                 title="Plot guide",
-                                loc="upper left",
-                                bbox_to_anchor=(1.02, 1.0),
+                                loc="lower center",
+                                bbox_to_anchor=(0.5, 0.0),
+                                ncol=4,
                                 frameon=True,
                                 fontsize=figure_style.LEGEND,
                                 title_fontsize=figure_style.LEGEND,
                             )
+
+                            # A readable span even when everything sits at one
+                            # value. With a single point the limits collapsed on
+                            # to it and the tick labels printed over each other.
+                            marks = [0.0, glyco_lfc_thr, -glyco_lfc_thr]
+                            marks += [float(v) for v in pe[plot_lfc_col] if pd.notna(v)]
+                            if gene_summary_val is not None:
+                                marks.append(gene_summary_val)
+                            if plot_lfc_col == g_lfc_col and pd.notna(protein_lfc_for_gene):
+                                marks.append(float(protein_lfc_for_gene))
+                            low, high = min(marks), max(marks)
+                            pad = max(0.35, (high - low) * 0.12)
+                            ax_pep.set_xlim(low - pad, high + pad)
+                            ax_pep.set_ylim(-0.6, max(0.6, n_rows - 0.4))
 
                             # Add a compact evidence summary below the plot
                             n_sig_up = int(((pe["Evidence_Class"] == "Significant glyco up")).sum())
@@ -6292,7 +6342,10 @@ def main():
                             # The key is placed outside the axes, but a plain
                             # tight_layout does not reserve room for anything
                             # outside them, so it ended up over the plot.
-                            fig_pep.tight_layout(rect=[0, 0, 0.78, 1])
+                            # Everything above the reserved strip, so the key
+                            # cannot land on the x label however short the plot.
+                            fig_pep.tight_layout(
+                                rect=[0, legend_inches / (plot_inches + legend_inches), 1, 1])
                             show_figure(fig_pep)
                             add_plot_download_buttons(fig_pep, f"{chosen_gene}_peptide_evidence")
                             st.caption(

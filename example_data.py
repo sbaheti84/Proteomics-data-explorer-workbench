@@ -50,6 +50,7 @@ import fnmatch
 import io
 import os
 import sys
+import zipfile
 from pathlib import Path
 
 
@@ -164,31 +165,89 @@ def example_dir(app_key: str) -> Path:
     return _root() / "assets" / "example" / app_key
 
 
-class ExampleFile(io.BytesIO):
+class _FallbackFile(io.BytesIO):
     """
-    An example file dressed as an upload.
+    An example file dressed as an upload, used only when Streamlit's own
+    UploadedFile cannot be built.
 
-    Streamlit hands an app an object that is bytes with a .name on it, and
-    the apps read .name to decide whether a file is a CSV, a TSV or a
-    spreadsheet. This is the same shape, so an example file can be passed
-    anywhere an uploaded one is expected, with nothing in the app needing
-    to know the difference.
+    The name here is the file's full path on disk, not just its last part.
+    That is deliberate. Streamlit decides how to hash an argument by type,
+    and anything that is a BytesIO carrying a .name is taken for a file on
+    disk: it calls os.path.getmtime on that name. A bare file name is not a
+    path, so that call raised "No such file or directory" and every cached
+    function the file was passed to failed. A real path exists, so the stat
+    succeeds, and .name still ends in .csv or .tsv for the readers that
+    switch on the extension.
     """
 
-    def __init__(self, path: Path):
-        data = Path(path).read_bytes()
+    def __init__(self, path: Path, data: bytes, display_name: str):
         super().__init__(data)
-        self.name = Path(path).name
+        self.name = str(path)
+        self.display_name = display_name
         self.size = len(data)
         self.source_path = str(path)
-        self.type = _mime_for(self.name)
+        self.type = _mime_for(display_name)
 
-    def getvalue(self) -> bytes:  # Streamlit's UploadedFile has this
+    def getvalue(self) -> bytes:
         position = self.tell()
         self.seek(0)
         data = super().read()
         self.seek(position)
         return data
+
+
+def _read_example_bytes(path: Path):
+    """
+    The file's contents and the name to show for it.
+
+    A large example may be stored zipped, because a hundred-megabyte CSV is
+    not something to keep in a repository. Those are unpacked here, in
+    memory, so the app receives the CSV and never learns it was zipped. A
+    zip holding more than one file gives up its first real member.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".zip":
+        return path.read_bytes(), path.name
+
+    with zipfile.ZipFile(path) as archive:
+        members = [m for m in archive.infolist()
+                   if not m.is_dir() and not m.filename.startswith("__MACOSX/")
+                   and not Path(m.filename).name.startswith("._")]
+        if not members:
+            raise ValueError(f"{path.name} is an empty zip.")
+        member = members[0]
+        return archive.read(member), Path(member.filename).name
+
+
+def ExampleFile(path: Path):
+    """
+    An example file in the exact shape Streamlit gives an app for an upload.
+
+    Streamlit's own UploadedFile is used when it can be built, because then
+    the file is indistinguishable from one the user dropped in: it hashes
+    the way Streamlit expects and every app reads it the way it already
+    does. The BytesIO stand-in above is the fallback for a Streamlit whose
+    internals have moved.
+    """
+    path = Path(path)
+    data, display_name = _read_example_bytes(path)
+
+    try:
+        from streamlit.runtime.uploaded_file_manager import (
+            UploadedFile, UploadedFileRec,
+        )
+        record = UploadedFileRec(
+            file_id=f"example::{path}",
+            name=display_name,
+            type=_mime_for(display_name),
+            data=data,
+        )
+        uploaded = UploadedFile(record, None)
+        uploaded.source_path = str(path)
+        uploaded.display_name = display_name
+        return uploaded
+    except Exception:
+        return _FallbackFile(path, data, display_name)
 
 
 def _mime_for(name: str) -> str:
@@ -218,7 +277,13 @@ def _match(folder: Path, patterns) -> list:
         for path in present:
             if path in found:
                 continue
-            if path.name == pattern or fnmatch.fnmatch(path.name, pattern):
+            # A pattern also matches its zipped form, so a large example can
+            # be stored as name.csv.zip without a second entry in the
+            # registry. It is unpacked when it is loaded.
+            names = [path.name]
+            if path.suffix.lower() == ".zip":
+                names.append(path.name[:-4])
+            if any(n == pattern or fnmatch.fnmatch(n, pattern) for n in names):
                 found.append(path)
         if found and "*" not in pattern and "?" not in pattern:
             break
@@ -313,8 +378,25 @@ def describe(app_key: str) -> list:
     rows = []
     for slot, rule in spec.items():
         rows.append((slot, rule.get("label", slot),
-                     [p.name for p in found.get(slot, [])]))
+                     [_display_name(p) for p in found.get(slot, [])]))
     return rows
+
+
+def _display_name(path: Path) -> str:
+    """What to call the file on screen: a zipped one is named by its contents."""
+    path = Path(path)
+    if path.suffix.lower() != ".zip":
+        return path.name
+    try:
+        with zipfile.ZipFile(path) as archive:
+            for member in archive.infolist():
+                if (not member.is_dir()
+                        and not member.filename.startswith("__MACOSX/")
+                        and not Path(member.filename).name.startswith("._")):
+                    return Path(member.filename).name
+    except Exception:
+        pass
+    return path.name
 
 
 def slot_label(app_key: str, slot: str) -> str:
