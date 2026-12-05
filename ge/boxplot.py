@@ -34,26 +34,70 @@ def _safe_gp_parts(glycopeptide: str):
     return gene, site, glycan
 
 
+LFQ_SCALE_RELATIVE = "relative"
+LFQ_SCALE_LOG2 = "log2"
+
+
+def _lfq_scale_choice() -> str:
+    """
+    Which scale the label-free box plots are drawn on.
+
+    Relative abundance by default, so a label-free panel reads the same way
+    as a TMT one: zero at the bottom, the highest sample at 100, and the
+    question on the page being how far the groups sit apart rather than how
+    intense the run was. The log2 intensity view is still there for anyone
+    who wants the absolute numbers; it is chosen beside the plot.
+    """
+    try:
+        choice = st.session_state.get("box_lfq_scale", LFQ_SCALE_RELATIVE)
+    except Exception:
+        choice = LFQ_SCALE_RELATIVE
+    return LFQ_SCALE_LOG2 if str(choice) == LFQ_SCALE_LOG2 else LFQ_SCALE_RELATIVE
+
+
+def _row_relative(X: pd.DataFrame):
+    """Each row as a share of its own highest sample, 0 to 100."""
+    row_max = X.max(axis=1).replace(0, pd.NA)
+    scaled = X.div(row_max, axis=0) * 100.0
+    # Zero sits on the axis rather than below it. The headroom above 100 is
+    # where the significance bars go.
+    return scaled, "Relative Abundance (%)", "Relative Abundance (%)", (0, 120), [0, 20, 40, 60, 80, 100]
+
+
 def _prepare_plot_matrix(
     df: pd.DataFrame,
     cols: list[str],
     quant_mode: str = "TMT",
     lfq_zero_as_na: bool = True,
     lfq_pseudocount: float = 1.0,
+    lfq_scale: str = None,
 ):
     """
     TMT  -> row-scaled Relative Abundance (%)
-    LFQ  -> Log2 LFQ Intensity
+    LFQ  -> the same by default, or Log2 LFQ Intensity if asked for
+
+    Label-free used to be drawn on log2 intensity while TMT was drawn on a
+    relative scale, so the same glycopeptide looked like a different kind of
+    measurement in the two apps: 20 to 30 on one axis, 0 to 100 on the other.
+
+    The scaling is done on the linear intensities, before any log. Scaling
+    log2 values would be wrong: a doubling is one unit out of twenty-five
+    there, so a real two-fold change would read as a four per cent one.
     """
     quant_mode = str(quant_mode).strip().upper()
     X = df[cols].apply(pd.to_numeric, errors="coerce").copy()
 
     if quant_mode == "LFQ":
+        # A zero in a label-free run usually means not detected rather than
+        # none present, and it has to go before either scale: it would be
+        # minus infinity on a log and a false floor on a relative one.
         if lfq_zero_as_na:
             X = X.replace(0, np.nan)
-            X = np.log2(X)
-        else:
-            X = np.log2(X + float(lfq_pseudocount))
+
+        if (lfq_scale or _lfq_scale_choice()) == LFQ_SCALE_RELATIVE:
+            return _row_relative(X)
+
+        X = np.log2(X) if lfq_zero_as_na else np.log2(X + float(lfq_pseudocount))
 
         y_col = "Log2 LFQ Intensity"
         y_label = "Log2 LFQ Intensity"
@@ -68,18 +112,9 @@ def _prepare_plot_matrix(
             y_limits = None
         y_ticks = None
 
-    else:
-        row_max = X.max(axis=1).replace(0, pd.NA)
-        X = X.div(row_max, axis=0) * 100.0
+        return X, y_col, y_label, y_limits, y_ticks
 
-        y_col = "Relative Abundance (%)"
-        y_label = "Relative Abundance (%)"
-        # Zero sits on the axis rather than below it. The headroom above 100 is
-        # where the significance bars go.
-        y_limits = (0, 120)
-        y_ticks = [0, 20, 40, 60, 80, 100]
-
-    return X, y_col, y_label, y_limits, y_ticks
+    return _row_relative(X)
 
 
 # How large the glycan drawings are rendered.

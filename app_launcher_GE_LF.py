@@ -3797,6 +3797,23 @@ def main():
                         elif ss.get("show_box", False):
                             st.markdown("**Box plot options**")
                             sig_col_box = st.radio("Significance metric", ["p-value", "q-value"], key="box_sig_col", horizontal=True)
+                            # Relative abundance by default, so a label-free
+                            # panel reads like a TMT one. The log2 intensity
+                            # view is still here for the absolute numbers.
+                            st.radio(
+                                "Scale",
+                                ["relative", "log2"],
+                                index=0,
+                                key="box_lfq_scale",
+                                horizontal=True,
+                                format_func=lambda v: ("0 to 100% of the highest sample"
+                                                       if v == "relative"
+                                                       else "Log2 LFQ intensity"),
+                                help="Relative puts zero at the bottom and the highest sample "
+                                     "at 100, one glycopeptide at a time, which is how the TMT "
+                                     "app draws the same plot. Log2 shows the measured "
+                                     "intensities instead.",
+                            )
                             top_n_box = st.slider("Top N markers to display", 1, 50, 10, key="box_topn")
                             
                             # ADDED: Directional highlight options (only for pairwise, not ANOVA)
